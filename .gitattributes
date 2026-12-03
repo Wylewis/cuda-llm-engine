@@ -1,0 +1,9 @@
+# El código se edita en macOS y Windows y se compila en Linux (contenedor y Colab):
+# todo el texto queda con fin de línea LF, salvo los scripts de Windows.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+*.pdf binary
+*.png binary
+*.jpg binary

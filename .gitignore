@@ -1,0 +1,31 @@
+# Compilación
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.exe
+*.out
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+
+# Pesos, checkpoints y datos generados: pesan desde decenas hasta cientos de MB
+# y se regeneran con los scripts (train.py, export.py, el tokenizador).
+*.pt
+*.bin
+export/
+runs/
+run[0-9]*/
+
+# Perfiladores
+*.nsys-rep
+*.qdstrm
+*.sqlite
+
+# Sistema
+.DS_Store
+Thumbs.db
