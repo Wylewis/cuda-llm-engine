@@ -9,8 +9,8 @@ el código de referencia en PyTorch están en el
 
 ## Estado
 
-En desarrollo. Por ahora el repositorio contiene solo el entorno de desarrollo; cada parte del
-proyecto entra por su propio pull request.
+En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo y la estructura de
+compilación y pruebas; cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -24,6 +24,23 @@ proyecto entra por su propio pull request.
 
 No se usan cuBLAS, CUB, Thrust ni cuDNN: cada operación tiene su kernel, su versión en CPU y un
 test que las compara.
+
+## Compilar y probar
+
+Sin GPU, los mismos archivos `.cu` se compilan como C++ sobre la emulación del curso
+(`third_party/cuda_compat/cuda_compat.h`):
+
+```
+mkdir build && cd build
+cmake .. && make
+ctest
+```
+
+Con una GPU NVIDIA, `cmake -DUSE_CUDA=ON ..` compila esos archivos con `nvcc`.
+
+`./run_all_tests.sh` hace las dos cosas: construye y prueba la emulación y, si encuentra `nvcc`,
+también la versión con CUDA. Las opciones `-DENABLE_TSAN=ON` y `-DENABLE_ASAN=ON` instrumentan la
+emulación con ThreadSanitizer o AddressSanitizer.
 
 ## Entorno de desarrollo
 
