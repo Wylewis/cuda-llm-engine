@@ -48,6 +48,7 @@ endfunction()
 # para que una cabecera de terceros no genere warnings bajo -Wall -Wextra.
 function(configure_engine_target target)
   target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cuda_compat)
+  target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR})
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall>
     $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
@@ -75,5 +76,21 @@ function(add_engine_test name)
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
 
-mark_gpu_sources(tests/toolchain_test.cu)
+# Un benchmark mide y no decide PASS o FAIL. ctest lo corre con --quick solo
+# para comprobar que sigue compilando y terminando bien; los tiempos se toman
+# corriendo el ejecutable a mano.
+function(add_engine_bench name)
+  add_executable(${name} ${ARGN})
+  target_compile_definitions(${name} PRIVATE BENCH_BUILD_TYPE="${CMAKE_BUILD_TYPE}")
+  configure_engine_target(${name})
+  add_test(NAME ${name}_quick COMMAND ${name} --quick)
+endfunction()
+
+mark_gpu_sources(
+  tests/toolchain_test.cu
+  bench/launch_overhead_bench.cu)
+
 add_engine_test(toolchain_test tests/toolchain_test.cu)
+add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
+
+add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
