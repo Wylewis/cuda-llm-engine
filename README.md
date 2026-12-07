@@ -9,8 +9,9 @@ el código de referencia en PyTorch están en el
 
 ## Estado
 
-En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo y la estructura de
-compilación y pruebas; cada parte del proyecto entra por su propio pull request.
+En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
+compilación y pruebas y el arnés de benchmarks; cada parte del proyecto entra por su propio pull
+request.
 
 ## Qué construye
 
@@ -41,6 +42,29 @@ Con una GPU NVIDIA, `cmake -DUSE_CUDA=ON ..` compila esos archivos con `nvcc`.
 `./run_all_tests.sh` hace las dos cosas: construye y prueba la emulación y, si encuentra `nvcc`,
 también la versión con CUDA. Las opciones `-DENABLE_TSAN=ON` y `-DENABLE_ASAN=ON` instrumentan la
 emulación con ThreadSanitizer o AddressSanitizer.
+
+## Benchmarks
+
+Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
+
+| Benchmark | Pregunta |
+|---|---|
+| `launch_overhead_bench` | Cuánto cuesta lanzar un kernel y copiar sus datos, frente al trabajo que hace |
+
+```
+./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
+```
+
+Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
+cuartiles y máximo. La GPU se mide con eventos CUDA y la CPU con `std::chrono::steady_clock`. Una
+operación de pocos microsegundos se repite dentro de cada corrida hasta que dura al menos 2 ms. El
+CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA, CPU y compilador.
+
+`ctest` corre cada benchmark con `--quick` solo para comprobar que sigue funcionando: esos
+tiempos no valen, y los de la emulación sin GPU tampoco.
+
+Qué se midió, qué se esperaba y qué se concluyó está en la
+[bitácora de experimentos](docs/bitacora.md); los datos crudos, en `results/`.
 
 ## Entorno de desarrollo
 
