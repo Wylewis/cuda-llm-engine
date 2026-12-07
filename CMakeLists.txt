@@ -1,0 +1,79 @@
+cmake_minimum_required(VERSION 3.18)
+project(cuda_llm_engine LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(USE_CUDA "Compilar los .cu con nvcc para una GPU NVIDIA; apagado, los mismos .cu se compilan como C++ sobre la emulacion de cuda_compat.h" OFF)
+option(ENABLE_TSAN "Instrumentar con ThreadSanitizer (solo sin USE_CUDA)" OFF)
+option(ENABLE_ASAN "Instrumentar con AddressSanitizer (solo sin USE_CUDA)" OFF)
+
+if(ENABLE_TSAN AND ENABLE_ASAN)
+  message(FATAL_ERROR "ENABLE_TSAN y ENABLE_ASAN no pueden combinarse: los dos sanitizers son incompatibles entre si")
+endif()
+if(USE_CUDA AND (ENABLE_TSAN OR ENABLE_ASAN))
+  message(FATAL_ERROR "Los sanitizers instrumentan la emulacion en CPU: configure sin USE_CUDA")
+endif()
+
+find_package(Threads REQUIRED)
+
+if(USE_CUDA)
+  # "native" compila para la GPU de esta maquina; CMake lo entiende desde la 3.24.
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES AND NOT CMAKE_VERSION VERSION_LESS 3.24)
+    set(CMAKE_CUDA_ARCHITECTURES native)
+  endif()
+  enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  find_package(CUDAToolkit REQUIRED)
+  message(STATUS "USE_CUDA: los .cu se compilan con nvcc ${CMAKE_CUDA_COMPILER_VERSION}")
+else()
+  message(STATUS "USE_CUDA apagado: los .cu se compilan como C++ sobre la emulacion de cuda_compat.h")
+endif()
+
+# Declara fuentes .cu. Con USE_CUDA las compila nvcc; sin ella son C++17 normal
+# sobre la emulacion del curso, asi todo se construye y se prueba sin GPU.
+function(mark_gpu_sources)
+  if(NOT USE_CUDA)
+    set_source_files_properties(${ARGN} PROPERTIES LANGUAGE CXX COMPILE_OPTIONS "-x;c++")
+  endif()
+endfunction()
+
+# Opciones comunes a todo target del proyecto. cuda_compat.h entra como SYSTEM
+# para que una cabecera de terceros no genere warnings bajo -Wall -Wextra.
+function(configure_engine_target target)
+  target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cuda_compat)
+  target_compile_options(${target} PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
+  target_link_libraries(${target} PRIVATE Threads::Threads)
+  if(USE_CUDA)
+    target_link_libraries(${target} PRIVATE CUDA::cudart)
+  endif()
+  if(ENABLE_TSAN)
+    target_compile_options(${target} PRIVATE -fsanitize=thread -g)
+    target_link_libraries(${target} PRIVATE -fsanitize=thread)
+  elseif(ENABLE_ASAN)
+    target_compile_options(${target} PRIVATE -fsanitize=address -fno-omit-frame-pointer -g)
+    target_link_libraries(${target} PRIVATE -fsanitize=address)
+  endif()
+endfunction()
+
+enable_testing()
+
+# Una prueba es un ejecutable que imprime PASS o FAIL y sale con un codigo
+# distinto de cero si algo falla; ctest las corre todas.
+function(add_engine_test name)
+  add_executable(${name} ${ARGN})
+  target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+  configure_engine_target(${name})
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+mark_gpu_sources(tests/toolchain_test.cu)
+add_engine_test(toolchain_test tests/toolchain_test.cu)
