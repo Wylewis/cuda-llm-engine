@@ -10,8 +10,8 @@ el código de referencia en PyTorch están en el
 ## Estado
 
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
-compilación y pruebas y el arnés de benchmarks; cada parte del proyecto entra por su propio pull
-request.
+compilación y pruebas, el arnés de benchmarks y el script que grafica sus resultados; cada parte
+del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -63,8 +63,27 @@ CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA, CPU y compilad
 `ctest` corre cada benchmark con `--quick` solo para comprobar que sigue funcionando: esos
 tiempos no valen, y los de la emulación sin GPU tampoco.
 
+`bench/plot.py` convierte el CSV de un benchmark en una figura:
+
+```
+python3 bench/plot.py results/<maquina>/launch_overhead.csv
+python3 bench/plot.py results/<maquina>/launch_overhead.csv --view speedup --baseline cpu_seq
+```
+
+La primera forma dibuja la mediana de cada variante con su rango entre cuartiles como banda y,
+debajo, ese rango como porcentaje de la mediana. La segunda dibuja cuántas veces más rápida que
+una variante de referencia es cada una de las demás. El pie de cada figura lleva el entorno de la
+medición, tomado del CSV. Necesita `matplotlib`, que ya está en la imagen de desarrollo.
+`./bench/figures.sh` regenera todas las figuras de `results/`.
+
+![Tiempo de una operación sobre n elementos en un hilo de CPU, en GPU contando solo el kernel y en GPU con sus copias](results/rtx3060ti/launch_overhead.png)
+
+La primera medición, sobre una operación tan barata como `out[i] = scale * x[i] + y[i]`: lanzar
+un kernel cuesta unos 8,5 µs aunque no haga nada, y con las copias de ida y vuelta la GPU no le
+gana a un hilo de CPU en ningún tamaño.
+
 Qué se midió, qué se esperaba y qué se concluyó está en la
-[bitácora de experimentos](docs/bitacora.md); los datos crudos, en `results/`.
+[bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.
 
 ## Entorno de desarrollo
 
