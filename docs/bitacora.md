@@ -4,7 +4,8 @@ Cada medición del proyecto responde una pregunta que se escribe antes de medir,
 se esperaba. Aquí queda una entrada por experimento, en el orden en que se hicieron, incluidos los
 que no cambiaron nada o salieron al revés de lo esperado.
 
-Los datos crudos de cada entrada están en `results/<máquina>/`.
+Los datos crudos y las figuras de cada entrada están en `results/<máquina>/`. Las figuras se
+regeneran desde los CSV con `./bench/figures.sh`.
 
 ## Máquinas
 
@@ -18,6 +19,8 @@ Los datos crudos de cada entrada están en `results/<máquina>/`.
 - **Benchmark:** `launch_overhead_bench`
 - **Máquina:** `rtx3060ti`
 - **Datos:** [`results/rtx3060ti/launch_overhead.csv`](../results/rtx3060ti/launch_overhead.csv)
+- **Figuras:** [`launch_overhead.png`](../results/rtx3060ti/launch_overhead.png) y
+  [`launch_overhead_speedup.png`](../results/rtx3060ti/launch_overhead_speedup.png)
 
 ### Pregunta
 
@@ -96,7 +99,23 @@ del 6 % en todas menos una (`gpu_end_to_end` con 1 024 elementos, 12 %). En una 
 completa las medianas cambiaron menos del 1 % en la fila típica; el cambio mayor fue de 12 %, en
 `cpu_seq` con 2²¹ elementos.
 
-Falta la gráfica: se agrega cuando entre el script que las genera desde el CSV.
+![Tiempo de la operación en un hilo de CPU, en GPU contando solo el kernel y en GPU con sus copias, de 2¹⁰ a 2²⁴ elementos](../results/rtx3060ti/launch_overhead.png)
+
+Los dos ejes son logarítmicos. `gpu_kernel` queda pegado al costo de un lanzamiento vacío hasta
+2¹⁷ elementos y recién después crece con `n`; `cpu_seq` lo cruza en 2¹⁶. `gpu_end_to_end` queda
+por encima de `cpu_seq` en todos los tamaños. El quiebre de `cpu_seq` entre 2²⁰ y 2²¹ es el
+salto que se comenta en la conclusión.
+
+A esta escala la banda del rango entre cuartiles no se llega a ver, y por eso el panel inferior
+lo muestra como porcentaje de la mediana. En `gpu_kernel` es de 3 a 6 % mientras el tiempo es el
+costo fijo del lanzamiento y baja a 1 % desde 2²⁰, cuando ya domina el trabajo. En `cpu_seq` no
+pasa de 1,6 % hasta 2¹⁹ y sube a 5 % en 2²⁰, el último tamaño antes del salto.
+
+![Cuántas veces más rápida que un hilo de CPU es la GPU, con y sin las copias](../results/rtx3060ti/launch_overhead_speedup.png)
+
+La misma medición como cociente contra `cpu_seq`: por encima de la línea gana la GPU. Contando
+solo el kernel la cruza en 2¹⁶ y se estabiliza en 23×; con las copias se estabiliza en 0,48×,
+sin llegar a cruzarla.
 
 ### Conclusión
 

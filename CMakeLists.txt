@@ -94,3 +94,10 @@ add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
 
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
+
+# El script de graficas se prueba con el python3 que este en el PATH. Si no hay
+# ninguno, esa prueba no se registra y el resto se construye igual.
+find_program(PYTHON3_EXECUTABLE python3)
+if(PYTHON3_EXECUTABLE)
+  add_test(NAME plot_test COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/plot_test.py)
+endif()
