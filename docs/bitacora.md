@@ -26,6 +26,35 @@ prepara `tools/prepare_corpus.py`, de una revisión fija del repositorio.
 | SHA-256 de `data/corpus.txt` | `ac3a314963fa0c1f5292b2ca7e442926d1ebd35eb66ca2e5902e705d558cbffc` |
 | SHA-256 de `models/tinystories/merges.txt` | `fe02838c9c54576a21eb522956d81f71a897bd537c831a9d3804ebb40cdfa0cc` |
 
+### Tokens de entrenamiento y validación
+
+El corpus codificado con los 768 merges son 6 502 281 tokens (`data/tokens.bin`, SHA-256
+`f7b8a3729c44fa3949223d2c2adbd7ec9188b8e3423d97db2bf66a3f24664367`). `tools/split_tokens.py` deja
+para validación los últimos cuentos, como mucho el 10 % de los tokens, y corta en un fin de
+cuento.
+
+| | Entrenamiento | Validación |
+|---|---|---|
+| Archivo | `data/train.bin` | `data/val.bin` |
+| Tokens | 5 852 144 (90,0 %) | 650 137 (10,0 %) |
+| Cuentos | 24 884 | 2 746 |
+| Tokens por cuento | 235 | 237 |
+| Bytes por token | 3,40 | 3,39 |
+| Tokens distintos | 855 | 840 |
+| SHA-256 | `47e2dc7d4aa518873544f2a6161ea40527a7837006c63256288e9c9ead0b4452` | `a5241e00c0ad3e404341133030816010d39eb3234b72c25542ad1507603ab308` |
+
+- **Las dos partes se parecen:** los bytes por token y el largo de los cuentos difieren menos de
+  1 %. Todos los tokens de la validación aparecen también en el entrenamiento.
+- **El modelo ve 855 de los 1024 tokens del vocabulario.** De los 169 que nunca aparecen, 165 son
+  valores de byte que el corpus no tiene. Otros dos son los bytes `E2` y `80`, que en este corpus
+  siempre van juntos (el comienzo de las comillas y rayas tipográficas en UTF-8) y quedan dentro
+  de un merge. Los dos últimos son los merges 312 (`hey `) y 463 (`toge`), que siempre terminan
+  dentro de otro posterior: `They ` y `together`.
+- **Con el presupuesto por defecto del entrenamiento de referencia** (3000 pasos de 32 secuencias
+  de 256 tokens) el modelo ve 24,6 millones de tokens: 4,2 veces el archivo de entrenamiento.
+- **Las dos partes reconstruyen el corpus:** decodificadas y puestas una tras otra dan
+  `data/corpus.txt` byte a byte.
+
 ## 1. Costo fijo de lanzar un kernel y de copiar sus datos
 
 - **Fecha:** 2026-12-07
