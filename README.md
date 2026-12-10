@@ -10,8 +10,9 @@ el código de referencia en PyTorch están en el
 ## Estado
 
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
-compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, y el
-tokenizador en un hilo de CPU; cada parte del proyecto entra por su propio pull request.
+compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
+tokenizador en un hilo de CPU, el código de referencia del curso y los pasos que producen los
+tokens con que se entrena el modelo; cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -72,6 +73,29 @@ Las reglas que fijan qué merges se aprenden:
 
 Los tokens se guardan como `uint16` little-endian, el formato que lee el entrenamiento de
 referencia del curso.
+
+## Datos de entrenamiento
+
+El modelo se entrena con los tokens que produce este tokenizador. Los del corpus entero
+(`data/tokens.bin`, el `bpe encode` de arriba) se separan en dos archivos:
+
+```
+python3 tools/split_tokens.py data/tokens.bin data/train.bin data/val.bin
+```
+
+| Archivo | Para qué | Tokens | Cuentos |
+|---|---|---|---|
+| `data/train.bin` | Entrenar | 5 852 144 | 24 884 |
+| `data/val.bin` | Medir la pérdida en texto que el modelo no vio | 650 137 | 2 746 |
+
+La validación son los últimos cuentos del corpus, como mucho el 10 % de los tokens. El corte cae
+en un fin de cuento, para que ninguno de los dos archivos empiece a mitad de uno. No se
+versionan: con el mismo corpus y los mismos merges salen idénticos, y su SHA-256 está en la
+[bitácora](docs/bitacora.md#corpus).
+
+El modelo en PyTorch, su entrenamiento y la exportación de los pesos son el código de referencia
+del curso, copiado sin modificaciones en [`third_party/reference/`](third_party/reference).
+`model.py` es la especificación: el motor tiene que dar las mismas salidas.
 
 ## Benchmarks
 

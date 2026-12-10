@@ -109,9 +109,11 @@ target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
 
-# El script de graficas se prueba con el python3 que este en el PATH. Si no hay
-# ninguno, esa prueba no se registra y el resto se construye igual.
+# Las pruebas en Python corren con el python3 que este en el PATH. Si no hay
+# ninguno, no se registran y el resto se construye igual.
 find_program(PYTHON3_EXECUTABLE python3)
 if(PYTHON3_EXECUTABLE)
-  add_test(NAME plot_test COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/plot_test.py)
+  foreach(name plot_test split_tokens_test third_party_test)
+    add_test(NAME ${name} COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/${name}.py)
+  endforeach()
 endif()
