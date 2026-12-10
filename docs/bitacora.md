@@ -13,6 +13,19 @@ regeneran desde los CSV con `./bench/figures.sh`.
 |---|---|---|---|
 | `rtx3060ti` | NVIDIA GeForce RTX 3060 Ti, 8 GB | AMD Ryzen 7 3700X, 8 núcleos y 16 hilos | Windows 10, Docker sobre WSL 2, CUDA 12.1, driver 596.49 |
 
+## Corpus
+
+El archivo de validación de [TinyStories V2](https://huggingface.co/datasets/roneneldan/TinyStories):
+cuentos cortos en inglés escritos con GPT-4, con licencia CDLA-Sharing-1.0. Lo descarga y lo
+prepara `tools/prepare_corpus.py`, de una revisión fija del repositorio.
+
+| | |
+|---|---|
+| Cuentos | 27 630, cada uno terminado con el byte 0 |
+| Tamaño | 22 104 748 bytes |
+| SHA-256 de `data/corpus.txt` | `ac3a314963fa0c1f5292b2ca7e442926d1ebd35eb66ca2e5902e705d558cbffc` |
+| SHA-256 de `models/tinystories/merges.txt` | `fe02838c9c54576a21eb522956d81f71a897bd537c831a9d3804ebb40cdfa0cc` |
+
 ## 1. Costo fijo de lanzar un kernel y de copiar sus datos
 
 - **Fecha:** 2026-12-07
@@ -162,3 +175,265 @@ costo por lanzamiento sin separar cuánto pone el host y cuánto la GPU.
 - Probar memoria fijada (`cudaMallocHost`) para las copias.
 - Separar en el lanzamiento la parte del host de la parte de la GPU con `nsys` en Colab.
 - Decidir si la línea base de CPU se compila con `-march=native` antes de medir el motor en CPU.
+
+## 2. Cuánto tarda aprender los merges en un hilo de CPU
+
+- **Fecha:** 2026-12-09
+- **Benchmark:** `bpe_train_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`results/rtx3060ti/bpe_train.csv`](../results/rtx3060ti/bpe_train.csv)
+- **Figura:** [`bpe_train.png`](../results/rtx3060ti/bpe_train.png)
+
+### Pregunta
+
+¿Cuánto tarda el tokenizador en aprender 256, 512 y 768 merges del corpus con un solo hilo?
+
+Es la línea base de todo lo que venga después en el tokenizador: la versión con hilos y la de GPU
+tienen que aprender exactamente los mismos merges, y se miden contra este tiempo.
+
+### Qué esperaba
+
+Escrito antes de medir sobre el corpus:
+
+- Cada merge recorre el texto dos veces: una para contar los pares y otra para reemplazar el
+  elegido. Estimo entre 2,5 y 5 ns por token y por merge entre las dos pasadas. La de contar es la
+  más cara, porque incrementa contadores salteados en una tabla de 4 MB que no entra en la caché
+  L2.
+- El texto se acorta con cada merge, así que el tiempo crece menos que la cantidad de merges:
+  512 merges deberían costar unas 1,6 veces lo que 256, y 768 unas 2 veces.
+- En total: de 9 a 18 s para 256 merges, de 14 a 28 s para 512 y de 18 a 36 s para 768.
+- Con 768 merges, entre 3 y 4 bytes por token: es inglés sencillo con un vocabulario chico.
+  Con 256 merges, entre 2,2 y 2,6.
+
+### Qué se compara
+
+Una sola variante, `cpu_seq`: el entrenamiento completo en un hilo, para 256, 512 y 768 merges
+sobre el corpus entero. Cada merge son tres pasos: contar todos los pares vecinos en una tabla,
+elegir el más frecuente y reemplazarlo en el texto.
+
+Fijo en todas: `-O3` sin `-march=native`; la tabla de conteo tiene un contador de 32 bits por cada
+par posible del vocabulario final, así que mide 1 MB con 256 merges, 2,4 MB con 512 y 4 MB con 768.
+
+### Cómo se midió
+
+Mediana de 10 corridas tras 1 de calentamiento. Cada corrida es un entrenamiento completo, de 8 a
+20 s; el enunciado admite menos corridas en los casos lentos de un hilo si se dice cuántas. Reloj:
+`std::chrono::steady_clock`.
+
+En la misma corrida se comprueba que salieron todos los merges pedidos, que los de una cantidad
+son el comienzo de los de la siguiente y que el texto codificado que deja el entrenamiento,
+decodificado, es idéntico al corpus.
+
+```
+python3 tools/prepare_corpus.py
+./build/bpe_train_bench --runs 10 --warmup 1 --csv results/rtx3060ti/bpe_train.csv
+```
+
+Después de las medianas, el benchmark repite una vez el entrenamiento de 768 merges con el reloj
+alrededor de cada paso. Esa corrida no va al CSV: es una sola y solo dice cómo se reparte el
+tiempo.
+
+### Resultado
+
+| Merges | Tiempo, mediana | Entre cuartiles | ms por merge | Tokens al terminar | Bytes por token |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 8,71 s | 8,62 a 8,85 s | 34,0 | 9 177 819 | 2,41 |
+| 512 | 14,37 s | 14,25 a 14,42 s | 28,1 | 7 392 380 | 2,99 |
+| 768 | 20,48 s | 20,39 a 20,56 s | 26,7 | 6 502 281 | 3,40 |
+
+Dispersión: el rango entre cuartiles es el 2,6 %, el 1,2 % y el 0,8 % de la mediana. En una
+corrida completa anterior las medianas fueron 8,48, 14,65 y 20,47 s: cambios de 2,7 %, 1,9 % y
+menos de 0,1 %.
+
+![Tiempo de aprender 256, 512 y 768 merges del corpus en un hilo de CPU](../results/rtx3060ti/bpe_train.png)
+
+El texto se acorta con cada merge, así que el trabajo real no es la cantidad de merges sino los
+tokens que se recorren: la suma de la longitud del texto antes de cada merge.
+
+| Merges | Tokens recorridos | Longitud media del texto | ns por token recorrido |
+|---:|---:|---:|---:|
+| 256 | 3,10 × 10⁹ | 55 % de la inicial | 2,81 |
+| 512 | 5,19 × 10⁹ | 46 % | 2,77 |
+| 768 | 6,96 × 10⁹ | 41 % | 2,94 |
+
+Cómo se reparte el tiempo, en la corrida aparte de 768 merges:
+
+| Paso | Tiempo | Parte | ns por token recorrido |
+|---|---:|---:|---:|
+| Contar los pares | 15,81 s | 72,7 % | 2,27 |
+| Elegir el par | 0,60 s | 2,7 % | |
+| Reemplazarlo | 5,33 s | 24,5 % | 0,77 |
+
+Los primeros merges que aprende son `"e "`, `"d "`, `"th"`, `" a"`, `". "`, `"t "`, `"y "` y
+`"s "`; los últimos, `", and the "`, `"ge "`, `"don't "`, `"uck"`, `". We "` y `"el "`.
+
+### Conclusión
+
+| Esperaba | Medí |
+|---|---|
+| 256 merges en 9 a 18 s | 8,7 s: 3 % por debajo del rango |
+| 512 merges en 14 a 28 s | 14,4 s |
+| 768 merges en 18 a 36 s | 20,5 s |
+| Entre 2,5 y 5 ns por token y por merge | Entre 2,8 y 2,9 ns |
+| Contar es la pasada más cara | 72,7 % del tiempo: 2,27 ns por token, frente a 0,77 de reemplazar |
+| 512 merges cuestan 1,6 veces lo que 256 | 1,65 veces |
+| 768 merges cuestan 2 veces lo que 256 | 2,35 veces |
+| Entre 3 y 4 bytes por token con 768 merges | 3,40 |
+| Entre 2,2 y 2,6 bytes por token con 256 | 2,41 |
+
+Lo que no se cumplió es cuánto más cuestan 768 merges que 256: 2,35 veces y no 2.
+
+- **La mayor parte se explica por los tokens recorridos**, que son 2,24 veces más. Supuse que
+  durante los primeros 256 merges el texto mediría en promedio el 62 % de su longitud inicial, y
+  mide el 55 %: los primeros merges lo acortan más rápido de lo que pensé y los siguientes, menos.
+  De 256 a 768 merges el texto solo pasa de 9,2 a 6,5 millones de tokens.
+- **El 5 % restante** es que con 768 merges cada token recorrido cuesta 2,94 ns y con 256 cuesta
+  2,81. Mi explicación es la tabla de conteo, que mide 4 MB en un caso y 1 MB en el otro; no lo
+  verifiqué.
+
+Qué significa para lo que sigue:
+
+- **El tiempo está en contar.** Es un histograma sobre una tabla de hasta un millón de contadores
+  y se lleva tres cuartos del entrenamiento: es lo primero que tiene que resolver la versión con
+  hilos y la de GPU.
+- **Elegir el par no pesa en la CPU**, con 0,8 ms por merge, pero recorre la tabla entera. Si
+  contar se acelera mucho, pasa a importar.
+- **Aquí el costo fijo de la GPU no importa.** Un merge le cuesta a la CPU entre 27 y 34 ms, y
+  lanzar un kernel cuesta 8,5 µs (entrada 1): miles de veces menos. Es el caso contrario al del
+  paso de decode.
+
+Un límite de la medición: el reparto por paso sale de una sola corrida, y en esa ejecución del
+benchmark las medianas fueron entre 1 y 5 % más altas que las de la tabla.
+
+### Siguiente
+
+- Las versiones con hilos y en GPU, que tienen que aprender exactamente estos merges.
+- Medir cada paso por separado y a varios tamaños, que es donde se ve desde cuándo conviene la
+  GPU.
+- Probar una tabla de conteo del tamaño del vocabulario que hay en cada merge, para ver si
+  explica el 5 % de más.
+- El punto de comparación con `tokenizers` de Hugging Face, cuando entre el código de referencia.
+- Repetir en Colab.
+
+## 3. A qué velocidad se codifica y se decodifica en un hilo de CPU
+
+- **Fecha:** 2026-12-09
+- **Benchmark:** `bpe_encode_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`results/rtx3060ti/bpe_encode.csv`](../results/rtx3060ti/bpe_encode.csv)
+- **Figura:** [`bpe_encode.png`](../results/rtx3060ti/bpe_encode.png)
+
+### Pregunta
+
+¿A qué velocidad codifica y decodifica el tokenizador con un solo hilo, desde un prompt de 256
+bytes hasta el corpus entero?
+
+Importa por dos lados. El corpus entero se codifica una vez para entrenar el modelo, y cada
+prompt que llega al servidor se codifica antes de poder atenderlo.
+
+### Qué esperaba
+
+Escrito antes de medir sobre el corpus:
+
+- Codificar aplica los 768 merges en orden, una pasada por merge, y cada pasada cuesta entre 1 y
+  2 ns por token. Para el corpus entero, de 7 a 20 s: entre 1,1 y 3 MB/s.
+- La velocidad de codificar casi no depende del tamaño, porque un texto corto recibe las mismas
+  768 pasadas: entre 1,5 y 4 MB/s para un prompt, a lo sumo el doble que para el corpus. Un prompt
+  de 256 bytes debería costar entre 0,06 y 0,2 ms.
+- Decodificar es copiar los bytes de cada token: entre 100 y 400 MB/s, al menos 50 veces más
+  rápido que codificar.
+- Desde unos 4 KB, los bytes por token de un trozo del corpus se parecen a los del corpus entero,
+  con menos de 10 % de diferencia.
+
+### Qué se compara
+
+Dos variantes sobre el mismo texto, `encode_cpu_seq` y `decode_cpu_seq`, con los 768 merges
+aprendidos del corpus entero. El texto es el comienzo del corpus, de 256 bytes en adelante de a
+cuatro veces, y al final el corpus entero.
+
+Codificar aplica los merges en el orden en que se aprendieron, una pasada sobre el texto por
+merge. Decodificar concatena los bytes de cada token.
+
+Fijo en todas: `-O3` sin `-march=native`.
+
+### Cómo se midió
+
+Mediana de 10 corridas tras 1 de calentamiento. Los casos de menos de 2 ms se repiten dentro de
+cada corrida hasta durar eso. Reloj: `std::chrono::steady_clock`. En cada tamaño se comprueba, en
+la misma corrida, que decodificar lo codificado devuelve el texto idéntico.
+
+```
+./build/bpe_encode_bench --runs 10 --warmup 1 --csv results/rtx3060ti/bpe_encode.csv
+```
+
+### Resultado
+
+1 MB son 1 000 000 de bytes.
+
+| Bytes | Tokens | Bytes por token | Codificar | MB/s | Decodificar | MB/s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 79 | 3,24 | 66,4 µs | 3,85 | 0,66 µs | 391 |
+| 1 024 | 265 | 3,86 | 221 µs | 4,63 | 1,88 µs | 544 |
+| 4 096 | 1 178 | 3,48 | 1,00 ms | 4,08 | 8,16 µs | 502 |
+| 16 384 | 4 991 | 3,28 | 4,46 ms | 3,67 | 43,3 µs | 379 |
+| 65 536 | 19 300 | 3,40 | 16,7 ms | 3,91 | 183 µs | 358 |
+| 262 144 | 77 206 | 3,40 | 69,8 ms | 3,76 | 761 µs | 344 |
+| 1 048 576 | 308 373 | 3,40 | 270 ms | 3,88 | 3,18 ms | 330 |
+| 4 194 304 | 1 234 769 | 3,40 | 1,02 s | 4,10 | 12,7 ms | 331 |
+| 16 777 216 | 4 930 237 | 3,40 | 4,17 s | 4,02 | 51,2 ms | 328 |
+| 22 104 748, el corpus entero | 6 502 281 | 3,40 | 5,46 s | 4,05 | 64,9 ms | 341 |
+
+Dispersión: al codificar, el rango entre cuartiles es del 14 al 17 % de la mediana hasta 4 KB,
+del 7 al 9 % en 16 y 64 KB, y de 3,4 % o menos desde 256 KB. Al decodificar queda entre 2 y 8 %.
+Frente a una corrida completa anterior, las medianas cambiaron 2 % en la fila típica; el cambio
+mayor fue de 12 %, al codificar 16 KB.
+
+![Tiempo de codificar y de decodificar un texto, de 256 bytes al corpus entero](../results/rtx3060ti/bpe_encode.png)
+
+Los dos ejes son logarítmicos y las dos líneas son rectas: el tiempo es proporcional al tamaño
+del texto en todo el rango.
+
+### Conclusión
+
+| Esperaba | Medí |
+|---|---|
+| El corpus entero en 7 a 20 s, entre 1,1 y 3 MB/s | 5,46 s y 4,05 MB/s: más rápido que el rango |
+| Entre 1 y 2 ns por token en cada pasada | 0,79 ns |
+| Un prompt de 256 bytes en 0,06 a 0,2 ms | 0,066 ms |
+| Casi la misma velocidad en todos los tamaños, a lo sumo el doble | De 3,67 a 4,63 MB/s: 1,26 veces |
+| Decodificar entre 100 y 400 MB/s | Entre 328 y 544 MB/s |
+| Decodificar al menos 50 veces más rápido que codificar | 84 veces en el corpus entero |
+| Desde 4 KB, bytes por token a menos de 10 % del corpus | 2,3 % en 4 KB, 3,4 % en 16 KB, igual desde 64 KB |
+
+Me equivoqué en el costo de cada pasada: 0,79 ns por token y no entre 1 y 2. El número sale de
+dividir los 5,46 s entre los 6,96 × 10⁹ tokens recorridos, que son los mismos del entrenamiento
+porque codificar el corpus repite sus 768 reemplazos. Coincide con lo que la entrada 2 midió por
+otro camino para el paso de reemplazar: 0,77 ns.
+
+Lo que no había previsto:
+
+- **Decodificar se vuelve más lento con el tamaño:** más de 500 MB/s en 1 y 4 KB, y unos 330 MB/s
+  desde 1 MB, que son 10 ns por token. No busqué la causa.
+- **Los tiempos de codificar textos chicos se dispersan mucho,** hasta 17 %, cuando cada corrida
+  dura apenas 2 ms.
+
+Qué significa para el motor:
+
+- **Codificar un prompt es barato.** Un prompt de 256 bytes cuesta 66 µs, y uno que llene el
+  contexto de 256 tokens, unos 870 bytes, cerca de 0,2 ms. Hasta que se mida el motor no se sabe
+  cuánto pesa eso frente a atender la petición; por ahora se mantiene la decisión de codificar
+  los prompts en la CPU.
+- **Hay margen si hiciera falta.** Un texto corto recibe las 768 pasadas aunque casi ninguna
+  encuentre su par. No lo optimicé porque todavía nada dice que importe.
+- **Decodificar no es un problema** en ningún tamaño: 10 ns por token.
+- **El corpus se puede codificar por partes.** Como el fin de texto nunca se fusiona, codificar
+  cada cuento por separado da los mismos tokens que codificar todo junto: es lo que permite
+  repartir el trabajo entre hilos sin cambiar el resultado.
+
+### Siguiente
+
+- Codificar el corpus con varios hilos y en GPU.
+- Una vista de velocidad (MB/s) en `bench/plot.py`: en esta figura las dos líneas son rectas y la
+  diferencia entre tamaños solo se ve en la tabla.
+- El punto de comparación con `tokenizers` de Hugging Face.
+- Repetir en Colab.

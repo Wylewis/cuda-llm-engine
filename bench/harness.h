@@ -33,18 +33,34 @@ struct Options {
   std::string csv_path;
 };
 
-inline void print_usage(const char* program) {
+// Una opcion con valor que entiende un solo benchmark, ademas de las comunes.
+struct ExtraOption {
+  std::string name;
+  std::string placeholder;
+  std::string help;
+  std::string* value;
+};
+
+inline void print_usage(const char* program, const std::vector<ExtraOption>& extras = {}) {
+  std::printf("uso: %s [--runs N] [--warmup N] [--min-batch-ms X] [--csv ARCHIVO] [--quick]",
+              program);
+  for (const ExtraOption& extra : extras) {
+    std::printf(" [%s %s]", extra.name.c_str(), extra.placeholder.c_str());
+  }
   std::printf(
-      "uso: %s [--runs N] [--warmup N] [--min-batch-ms X] [--csv ARCHIVO] [--quick]\n"
+      "\n"
       "  --runs N           corridas medidas por caso (por defecto 20)\n"
       "  --warmup N         corridas de calentamiento, que se descartan (por defecto 3)\n"
       "  --min-batch-ms X   cada corrida repite la operacion hasta durar X ms (por defecto 2)\n"
       "  --csv ARCHIVO      escribe los resultados en ARCHIVO, reemplazando su contenido\n"
-      "  --quick            pocas corridas y pocos casos: solo comprueba que el benchmark corre\n",
-      program);
+      "  --quick            pocas corridas y pocos casos: solo comprueba que el benchmark corre\n");
+  for (const ExtraOption& extra : extras) {
+    const std::string flag = extra.name + " " + extra.placeholder;
+    std::printf("  %-18s %s\n", flag.c_str(), extra.help.c_str());
+  }
 }
 
-inline Options parse_options(int argc, char** argv) {
+inline Options parse_options(int argc, char** argv, const std::vector<ExtraOption>& extras = {}) {
   Options options;
   for (int i = 1; i < argc; ++i) {
     const std::string argument = argv[i];
@@ -60,8 +76,14 @@ inline Options parse_options(int argc, char** argv) {
     } else if (argument == "--csv" && has_value) {
       options.csv_path = argv[++i];
     } else {
-      print_usage(argv[0]);
-      std::exit(argument == "--help" ? 0 : 2);
+      const auto extra = std::find_if(extras.begin(), extras.end(), [&](const ExtraOption& e) {
+        return e.name == argument;
+      });
+      if (extra == extras.end() || !has_value) {
+        print_usage(argv[0], extras);
+        std::exit(argument == "--help" ? 0 : 2);
+      }
+      *extra->value = argv[++i];
     }
   }
   if (options.quick) {
@@ -70,7 +92,7 @@ inline Options parse_options(int argc, char** argv) {
     options.min_batch_us = 0.0;
   }
   if (options.runs < 1 || options.warmup < 0) {
-    print_usage(argv[0]);
+    print_usage(argv[0], extras);
     std::exit(2);
   }
   return options;

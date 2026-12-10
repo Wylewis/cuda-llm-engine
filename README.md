@@ -10,8 +10,8 @@ el código de referencia en PyTorch están en el
 ## Estado
 
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
-compilación y pruebas, el arnés de benchmarks y el script que grafica sus resultados; cada parte
-del proyecto entra por su propio pull request.
+compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, y el
+tokenizador en un hilo de CPU; cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -43,6 +43,36 @@ Con una GPU NVIDIA, `cmake -DUSE_CUDA=ON ..` compila esos archivos con `nvcc`.
 también la versión con CUDA. Las opciones `-DENABLE_TSAN=ON` y `-DENABLE_ASAN=ON` instrumentan la
 emulación con ThreadSanitizer o AddressSanitizer.
 
+## Tokenizador
+
+BPE a nivel de bytes: el vocabulario son los 256 bytes más un token por cada merge aprendido del
+corpus, 1024 en total. Por ahora corre en un hilo de CPU. Esa versión es la referencia: la de
+varios hilos y la de GPU tienen que aprender exactamente los mismos merges.
+
+```
+python3 tools/prepare_corpus.py                                        descarga el corpus en data/corpus.txt
+./build/bpe train data/corpus.txt 768 models/tinystories/merges.txt    aprende los merges
+./build/bpe encode models/tinystories/merges.txt data/corpus.txt data/tokens.bin
+./build/bpe decode models/tinystories/merges.txt data/tokens.bin data/vuelta.txt
+```
+
+El corpus es el archivo de validación de
+[TinyStories V2](https://huggingface.co/datasets/roneneldan/TinyStories): 27 630 cuentos cortos en
+inglés, 22,1 MB, con licencia CDLA-Sharing-1.0. No se versiona; el script lo descarga de una
+revisión fija y comprueba su SHA-256. Los merges aprendidos sí están en el repositorio, en
+[`models/tinystories/merges.txt`](models/tinystories/merges.txt).
+
+Las reglas que fijan qué merges se aprenden:
+
+- Se cuentan todos los pares de tokens vecinos, también los que se solapan.
+- Se fusiona el par más frecuente; en un empate, el de menor par de IDs.
+- El par elegido se reemplaza de izquierda a derecha, sin solaparse.
+- Cada cuento termina con el byte 0, que hace de fin de texto y nunca se fusiona con sus vecinos:
+  el vocabulario no tiene lugar para un token especial.
+
+Los tokens se guardan como `uint16` little-endian, el formato que lee el entrenamiento de
+referencia del curso.
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -50,15 +80,21 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | Benchmark | Pregunta |
 |---|---|
 | `launch_overhead_bench` | Cuánto cuesta lanzar un kernel y copiar sus datos, frente al trabajo que hace |
+| `bpe_train_bench` | Cuánto tarda aprender los merges del corpus |
+| `bpe_encode_bench` | A qué velocidad se codifica y se decodifica un texto, según su tamaño |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
+./build/bpe_train_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_train.csv
+./build/bpe_encode_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_encode.csv
 ```
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
-cuartiles y máximo. La GPU se mide con eventos CUDA y la CPU con `std::chrono::steady_clock`. Una
-operación de pocos microsegundos se repite dentro de cada corrida hasta que dura al menos 2 ms. El
-CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA, CPU y compilador.
+cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
+10 corridas tras 1 de calentamiento. La GPU se mide con eventos CUDA y la CPU con
+`std::chrono::steady_clock`. Una operación de pocos microsegundos se repite dentro de cada corrida
+hasta que dura al menos 2 ms. El CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA,
+CPU y compilador.
 
 `ctest` corre cada benchmark con `--quick` solo para comprobar que sigue funcionando: esos
 tiempos no valen, y los de la emulación sin GPU tampoco.
