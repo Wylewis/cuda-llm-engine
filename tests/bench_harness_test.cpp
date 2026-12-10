@@ -133,6 +133,27 @@ void test_parse_options() {
   EXPECT_TRUE(!options.quick);
 }
 
+void test_parse_extra_options() {
+  char program[] = "bench";
+  char corpus[] = "--corpus";
+  char path[] = "data/otro.txt";
+  char runs[] = "--runs";
+  char five[] = "5";
+  char* arguments[] = {program, corpus, path, runs, five};
+  std::string corpus_path = "data/corpus.txt";
+  std::string untouched = "igual";
+
+  const bench::Options options =
+      bench::parse_options(5,
+                           arguments,
+                           {{"--corpus", "ARCHIVO", "texto a medir", &corpus_path},
+                            {"--otra", "VALOR", "no se pasa", &untouched}});
+
+  EXPECT_TRUE(corpus_path == "data/otro.txt");
+  EXPECT_TRUE(untouched == "igual");
+  EXPECT_TRUE(options.runs == 5);
+}
+
 void test_quick_mode_runs_the_minimum() {
   char program[] = "bench";
   char quick[] = "--quick";
@@ -197,6 +218,7 @@ int main() {
   test_measure_repeats_short_operations();
   test_measure_does_not_repeat_long_operations();
   test_parse_options();
+  test_parse_extra_options();
   test_quick_mode_runs_the_minimum();
   test_csv_row();
   test_report_writes_csv();

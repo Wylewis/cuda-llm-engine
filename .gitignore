@@ -14,7 +14,8 @@ __pycache__/
 .venv/
 
 # Pesos, checkpoints y datos generados: pesan desde decenas hasta cientos de MB
-# y se regeneran con los scripts (train.py, export.py, el tokenizador).
+# y se regeneran con los scripts (prepare_corpus.py, train.py, export.py, el tokenizador).
+data/
 *.pt
 *.bin
 export/

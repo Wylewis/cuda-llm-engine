@@ -90,10 +90,24 @@ mark_gpu_sources(
   tests/toolchain_test.cu
   bench/launch_overhead_bench.cu)
 
+add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
+configure_engine_target(tokenizer)
+
 add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
+add_engine_test(bpe_test tests/bpe_test.cpp)
+target_link_libraries(bpe_test PRIVATE tokenizer)
+
+add_executable(bpe tools/bpe.cpp)
+configure_engine_target(bpe)
+target_link_libraries(bpe PRIVATE tokenizer)
+add_test(NAME bpe_cli_test COMMAND sh ${CMAKE_SOURCE_DIR}/tests/bpe_cli_test.sh $<TARGET_FILE:bpe>)
 
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
+add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
+target_link_libraries(bpe_train_bench PRIVATE tokenizer)
+add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
+target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
 
 # El script de graficas se prueba con el python3 que este en el PATH. Si no hay
 # ninguno, esa prueba no se registra y el resto se construye igual.

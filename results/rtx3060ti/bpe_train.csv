@@ -1,0 +1,4 @@
+benchmark,variant,params,runs,iterations,min_us,q1_us,median_us,q3_us,max_us,backend,device,cuda,driver,cpu,threads,compiler,build
+bpe_train,cpu_seq,merges=256,10,1,8464611.1610,8624158.6005,8710705.8405,8848381.0120,9537435.0500,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_train,cpu_seq,merges=512,10,1,14040550.8430,14246703.2550,14368022.7680,14424939.2067,14844705.0510,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_train,cpu_seq,merges=768,10,1,20253803.3400,20391499.9625,20475501.4790,20559329.0492,20946106.9750,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release

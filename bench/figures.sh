@@ -18,3 +18,15 @@ for csv in results/*/launch_overhead.csv; do
     --title "Cuántas veces más rápida que un hilo de CPU es la GPU, con y sin las copias" \
     --xlabel "n, elementos por arreglo"
 done
+
+for csv in results/*/bpe_train.csv; do
+  plot "$csv" \
+    --title "Tiempo de aprender los merges del corpus en un hilo de CPU" \
+    --xlabel "merges aprendidos"
+done
+
+for csv in results/*/bpe_encode.csv; do
+  plot "$csv" \
+    --title "Tiempo de codificar y de decodificar un texto en un hilo de CPU" \
+    --xlabel "bytes de texto"
+done
