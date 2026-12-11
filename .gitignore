@@ -22,6 +22,11 @@ export/
 runs/
 run[0-9]*/
 
+# La excepcion: los pesos del modelo entrenado. Otro entrenamiento no tiene por
+# que dar los mismos numeros, y con ellos en el repositorio el motor se prueba
+# sin PyTorch ni GPU.
+!models/*/weights.bin
+
 # Perfiladores
 *.nsys-rep
 *.qdstrm

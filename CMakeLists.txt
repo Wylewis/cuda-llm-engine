@@ -113,7 +113,14 @@ target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
 # ninguno, no se registran y el resto se construye igual.
 find_program(PYTHON3_EXECUTABLE python3)
 if(PYTHON3_EXECUTABLE)
-  foreach(name plot_test split_tokens_test third_party_test)
+  foreach(name
+      model_files_test
+      plot_losses_test
+      plot_test
+      show_reference_test
+      split_tokens_test
+      third_party_test
+      training_summary_test)
     add_test(NAME ${name} COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/${name}.py)
   endforeach()
 endif()
