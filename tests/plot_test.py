@@ -152,6 +152,18 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(len(set(plot.SERIES_MARKERS)), len(plot.SERIES_MARKERS))
 
 
+class LegendTest(unittest.TestCase):
+    def test_short_names_use_every_column(self):
+        self.assertEqual(plot.legend_columns(["cpu_seq", "gpu_kernel", "gpu_end_to_end"]), 4)
+        self.assertEqual(plot.legend_columns(["a"]), 4)
+
+    def test_long_names_take_fewer_columns(self):
+        names = ["cpu_seq kernel=linear_proj", "cpu_seq kernel=gelu"]
+        self.assertEqual(plot.legend_columns(names), 3)
+        self.assertEqual(plot.legend_columns(["x" * 60]), 1)
+        self.assertEqual(plot.legend_columns(["x" * 500]), 1)
+
+
 class SpeedupTest(unittest.TestCase):
     def test_ratio_against_the_baseline(self):
         table = plot.speedup_table(plot.build_table(sample_rows()), "cpu")

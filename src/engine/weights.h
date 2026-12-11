@@ -72,6 +72,11 @@ class Weights {
   // Cuantos numeros tiene un modelo con esa configuracion.
   static std::size_t parameter_count(const Config& config);
 
+  // Los mismos pesos con otra ventana de atencion. La ventana no cambia los
+  // tensores, solo cuantas claves mira cada posicion: sirve para medir su
+  // efecto sobre un mismo modelo.
+  Weights with_window(int window) const;
+
   const Config& config() const {
     return config_;
   }

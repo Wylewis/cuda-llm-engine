@@ -1,0 +1,22 @@
+benchmark,variant,params,runs,iterations,min_us,q1_us,median_us,q3_us,max_us,backend,device,cuda,driver,cpu,threads,compiler,build
+decode_layers,cpu_seq,layers=1,20,4,712.7330,716.9020,718.3207,721.2020,729.4588,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=1,20,16,172.5830,173.5221,174.0018,175.2675,181.6209,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=1,20,4,538.7312,542.9002,544.3189,547.2002,555.4569,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=2,20,2,1247.5075,1264.0335,1268.8340,1273.9965,1320.0610,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=2,20,16,172.3830,172.8705,173.4174,173.8424,175.0018,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=2,20,2,537.0451,545.3081,547.7083,550.2896,573.3218,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=4,20,1,2363.0100,2376.5600,2386.2100,2399.2353,2529.9170,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=4,20,8,171.6704,172.8893,173.9393,174.4394,176.4831,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=4,20,1,547.2677,550.6552,553.0677,556.3240,588.9944,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=6,20,1,3514.8630,3544.0633,3560.6140,3578.7653,3695.3710,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=6,20,16,171.7517,172.7361,173.5018,174.0330,174.8456,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=6,20,1,556.8935,561.7602,564.5187,567.5439,586.9782,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=8,20,1,4701.9170,4709.4430,4727.7185,4743.1692,5406.8500,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=8,20,16,172.1892,172.7877,173.4892,174.1065,176.3519,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=8,20,1,566.0535,566.9942,569.2787,571.2100,654.1701,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=12,20,1,6928.5210,6994.6485,7008.0740,7048.5510,7259.0350,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=12,20,16,172.1517,173.0033,173.5112,173.8565,174.1456,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=12,20,1,562.9175,568.4281,569.5469,572.9200,590.4603,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq,layers=16,20,1,9229.7270,9272.0538,9281.0295,9303.1800,9429.5360,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_outside_layers,layers=16,20,16,171.7579,173.2064,173.7768,174.4909,176.3582,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+decode_layers,cpu_seq_per_layer,layers=16,20,1,565.9969,568.6423,569.2033,570.5877,578.4850,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release

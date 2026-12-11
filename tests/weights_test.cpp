@@ -142,6 +142,24 @@ void test_move_keeps_the_tensors() {
               static_cast<float>(Weights::parameter_count(config) - 12));
 }
 
+void test_with_window() {
+  const Config config = tiny_config();
+  const std::size_t count = Weights::parameter_count(config);
+  const Weights weights(config, counting(count));
+  const Weights windowed = weights.with_window(7);
+
+  Config expected = config;
+  expected.window = 7;
+  EXPECT_TRUE(windowed.config() == expected);
+  EXPECT_TRUE(weights.config() == config);
+  // Una copia de los tensores, no los mismos.
+  EXPECT_TRUE(windowed.tok_emb() != weights.tok_emb());
+  EXPECT_TRUE(std::memcmp(windowed.tok_emb(), weights.tok_emb(), count * sizeof(float)) == 0);
+  EXPECT_TRUE(throws<std::invalid_argument>([&weights] {
+    weights.with_window(-1);
+  }));
+}
+
 void test_rejects_invalid_configurations() {
   const auto build = [](const Config& config) {
     return throws<std::invalid_argument>([&config] {
@@ -287,6 +305,7 @@ int main() {
   test_parameter_count();
   test_tensor_order();
   test_move_keeps_the_tensors();
+  test_with_window();
   test_rejects_invalid_configurations();
   test_load_files();
   test_trained_model();

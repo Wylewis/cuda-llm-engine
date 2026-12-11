@@ -799,3 +799,442 @@ Límites:
 - Medir el motor: el prefill según el largo del prompt y el decode con y sin KV cache.
 - La versión con varios hilos y los kernels de GPU, que se comparan contra esta.
 - Los modelos grandes con pesos al azar que pide el enunciado, para medir.
+
+## 6. Cuánto tarda el motor de CPU en un hilo: prefill y decode
+
+- **Fecha:** 2026-12-11
+- **Benchmarks:** `prefill_bench` y `decode_bench`
+- **Máquina:** `rtx3060ti`, solo su CPU
+- **Datos:** [`prefill.csv`](../results/rtx3060ti/prefill.csv) y
+  [`decode.csv`](../results/rtx3060ti/decode.csv)
+- **Figuras:** [`prefill.png`](../results/rtx3060ti/prefill.png),
+  [`decode.png`](../results/rtx3060ti/decode.png),
+  [`decode_speedup.png`](../results/rtx3060ti/decode_speedup.png) y
+  [`decode_cache.png`](../results/rtx3060ti/decode_cache.png)
+
+### Pregunta
+
+Con el modelo entrenado y un solo hilo de CPU: ¿cuánto tarda el prefill según el largo del
+prompt? ¿Cuánto cuesta generar un token según lo que ya hay en el contexto, con el KV cache y
+sin él? ¿Y con una ventana deslizante?
+
+Es la línea base del motor. La versión con hilos, los kernels de GPU y PyTorch se miden contra
+estos tiempos.
+
+### Qué esperaba
+
+Escrito antes de medir. Lo único que ya había visto es lo que imprimió `generate` al probarlo
+en la PC: 3,7 ms por token, con contextos de 2 a 62 tokens.
+
+- **Decode con KV cache.** Casi todo el trabajo son los productos contra las matrices de pesos,
+  que no dependen del contexto: unos 9,9 millones de operaciones por token. La atención sí crece
+  con el contexto, y con 255 tokens suma otro 16 %. Espero de 3,5 a 3,8 ms con el contexto
+  corto y de 4,0 a 4,5 ms con 255 tokens.
+- **Decode sin KV cache.** Recalcular toda la secuencia cuesta lo que un prefill de ese largo:
+  cerca de 1 s con 255 tokens de contexto. El KV cache lo haría entre 220 y 260 veces más
+  rápido ahí, y solo 2 veces con un token de contexto.
+- **Prefill.** Por token, algo menos que un paso de decode, porque los logits se calculan solo
+  para la última posición: de 3,3 a 3,6 ms por token. En total, de 105 a 115 ms para 32
+  tokens, de 430 a 470 ms para 128 y de 0,87 a 0,97 s para 256, donde la atención ya pesa un
+  8 %.
+- **Ventana de 64.** Igual que sin ventana hasta 63 tokens de contexto. Con 255, un 10 % más
+  rápido, porque la atención mira 64 claves en vez de 256.
+- **Dispersión.** Menos de 2 % entre cuartiles: son operaciones de milisegundos en un hilo.
+
+### Qué se compara
+
+Con el modelo entrenado y tokens cualesquiera del vocabulario, porque el tiempo no depende de
+cuáles sean:
+
+| Variante | Benchmark | Qué hace |
+|---|---|---|
+| `cpu_seq` | `prefill_bench` | El prefill de un prompt de 1, 8, 32, 64, 128 y 256 tokens |
+| `cpu_seq` | `decode_bench` | Un paso de decode con el KV cache, cuando el contexto ya tiene 1, 8, 32, 64, 128 y 255 tokens |
+| `cpu_seq_no_cache` | `decode_bench` | Lo mismo sin KV cache: recalcular la secuencia entera, que es un prefill de un token más |
+| `cpu_seq_window64` | `decode_bench` | El paso de decode con KV cache y una ventana de 64 tokens, sobre los mismos pesos |
+
+Fijo en todas: un hilo, `-O3` sin `-march=native`.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento, con `std::chrono::steady_clock`. En la misma
+corrida se comprueba que el prefill da los logits del forward completo, que el decode con cache
+da exactamente los logits de recalcular la secuencia, y que la ventana no cambia los logits
+mientras el contexto entra en ella.
+
+Son dos corridas completas con la máquina en reposo. Antes hubo otra tanda que descarté: había
+un juego abierto en la PC y los tiempos subían y bajaban sin orden entre contextos.
+
+```
+./build/prefill_bench --csv results/rtx3060ti/prefill.csv
+./build/decode_bench --csv results/rtx3060ti/decode.csv
+```
+
+### Resultado
+
+El prefill:
+
+| Tokens del prompt | Mediana | Entre cuartiles | ms por token | Tokens por segundo |
+|---:|---:|---:|---:|---:|
+| 1 | 3,61 ms | 3,60 a 3,66 ms | 3,61 | 277 |
+| 8 | 27,85 ms | 27,79 a 27,87 ms | 3,48 | 287 |
+| 32 | 111,80 ms | 111,19 a 111,91 ms | 3,49 | 286 |
+| 64 | 224,19 ms | 222,81 a 224,71 ms | 3,50 | 285 |
+| 128 | 452,44 ms | 450,26 a 454,16 ms | 3,53 | 283 |
+| 256 | 920,06 ms | 916,12 a 922,92 ms | 3,59 | 278 |
+
+![Tiempo del prefill según el largo del prompt, en un hilo de CPU](../results/rtx3060ti/prefill.png)
+
+Generar un token, según cuántos hay ya en el contexto:
+
+| Contexto, tokens | Con KV cache | Sin KV cache | Veces más rápido con cache | Con cache y ventana de 64 | La ventana, frente a no tenerla |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3,54 ms | 6,77 ms | 1,9 | 3,49 ms | −1,4 % |
+| 8 | 3,56 ms | 30,41 ms | 8,6 | 3,56 ms | +0,2 % |
+| 32 | 3,61 ms | 111,5 ms | 30,9 | 3,58 ms | −0,9 % |
+| 64 | 3,64 ms | 221,0 ms | 60,7 | 3,60 ms | −1,0 % |
+| 128 | 3,73 ms | 442,9 ms | 118,8 | 3,61 ms | −3,1 % |
+| 255 | 3,93 ms | 894,6 ms | 227,8 | 3,64 ms | −7,4 % |
+
+![Tiempo de generar un token según el contexto, con y sin KV cache](../results/rtx3060ti/decode.png)
+
+![Cuántas veces más rápido es generar un token con el KV cache](../results/rtx3060ti/decode_speedup.png)
+
+En esas figuras la línea con cache y la de la ventana se confunden. Solas y con el eje desde
+cero:
+
+![Tiempo de un paso de decode con KV cache, con y sin ventana de 64 tokens](../results/rtx3060ti/decode_cache.png)
+
+Dispersión: el rango entre cuartiles va de 0,3 a 1,6 % de la mediana en el prefill y de 0,4 a
+2,7 % en el decode. Entre las dos corridas el decode cambió 0,5 % en la fila típica y 2,1 % en
+la peor. El prefill, en cambio, salió entre 3,1 y 4,8 % más lento en la segunda corrida, en
+todos los tamaños por igual.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Decode con cache, contexto corto | 3,5 a 3,8 ms | 3,54 ms |
+| Decode con cache, 255 tokens de contexto | 4,0 a 4,5 ms | 3,93 ms |
+| Lo que agrega la atención con 255 tokens | 16 % | 11 % |
+| Decode sin cache, 255 tokens de contexto | cerca de 1 s | 0,89 s |
+| Lo que acelera el KV cache con 255 tokens | 220 a 260 veces | 228 veces |
+| Lo que acelera con 1 token | 2 veces | 1,9 veces |
+| Prefill, por token | 3,3 a 3,6 ms | 3,48 a 3,61 ms |
+| Prefill de 32, 128 y 256 tokens | 105 a 115 ms, 430 a 470 ms, 0,87 a 0,97 s | 112 ms, 452 ms, 0,92 s |
+| Ventana de 64, con 255 tokens | 10 % más rápido | 7,4 % más rápido |
+| Dispersión | menos de 2 % | de 0,3 a 2,7 % |
+
+Los tiempos absolutos coinciden, pero eso prueba poco: ya había visto 3,7 ms por token antes
+de escribir lo que esperaba. Lo que sí se podía fallar es la forma, y ahí:
+
+- **El KV cache es lo que hace posible el decode.** Con cache, generar un token cuesta casi lo
+  mismo con 1 token de contexto que con 255: de 3,54 a 3,93 ms. Sin cache, el costo crece con
+  el contexto y llega a 0,89 s por token.
+- **La atención pesa menos de lo que calculé.** Con 255 tokens de contexto agrega 11 % y no
+  16 %, y por eso la ventana de 64 ahorra 7,4 % y no 10 %. Conté sus operaciones como si
+  corrieran a la misma velocidad que las de las capas lineales; la entrada 7 muestra que van
+  al doble.
+- **El prefill no tiene economía de escala en un hilo.** Procesar 256 tokens de una vez cuesta
+  por token lo mismo que procesarlos de a uno: 3,5 a 3,6 ms.
+
+Qué significa para el proyecto:
+
+- **La línea base queda en 3,5 a 3,9 ms por token generado** y 0,92 s hasta el primer token con
+  un prompt de 256 tokens. Contra estos números se miden los hilos, la GPU y PyTorch.
+- **El prefill es donde más hay para ganar.** Un prompt que llena el contexto tarda casi un
+  segundo antes de dar el primer token, y es trabajo que se puede repartir: 256 posiciones que
+  pasan por las mismas matrices.
+- **La ventana importa poco con este modelo.** Con 256 tokens de contexto como mucho, la
+  atención es una parte chica del paso. Importará con los contextos de 2048 de los modelos
+  grandes.
+
+Límites:
+
+- Las medianas del prefill cambiaron entre 3 y 5 % de una corrida a la otra, todas en el mismo
+  sentido, mientras que dentro de cada corrida el rango entre cuartiles es menor que 1 %. No
+  encontré la causa; supongo que es la frecuencia del procesador, que cambia con la
+  temperatura. Una diferencia menor que 5 % entre dos versiones no se puede dar por cierta con
+  una sola corrida.
+- Es una sola secuencia. Con varias a la vez, que es lo que hace el servidor, los números son
+  otros.
+
+### Siguiente
+
+- La versión con varios hilos y los kernels de GPU, contra estos tiempos.
+- Los mismos benchmarks con los modelos grandes del enunciado, donde el contexto llega a 2048.
+- El tiempo de PyTorch en CPU para los mismos casos, con `bench_torch.py`.
+
+## 7. En qué se va el tiempo del motor de CPU, operación por operación
+
+- **Fecha:** 2026-12-11
+- **Benchmark:** `kernels_bench`
+- **Máquina:** `rtx3060ti`, solo su CPU
+- **Datos:** [`results/rtx3060ti/kernels.csv`](../results/rtx3060ti/kernels.csv)
+- **Figura:** [`kernels.png`](../results/rtx3060ti/kernels.png)
+
+### Pregunta
+
+¿Cuánto tarda cada operación del motor con los tamaños que usa el modelo, y qué parte del
+prefill y del decode se lleva cada una?
+
+Dice qué conviene paralelizar primero, y deja medida cada operación en un hilo, que es contra
+lo que se va a comparar su versión con hilos y su kernel de GPU.
+
+### Qué esperaba
+
+Escrito antes de medir:
+
+- **Las capas lineales se llevan casi todo:** entre 80 y 85 % de un paso de decode con 255
+  tokens de contexto, y entre 82 y 88 % de un prefill de 256. Dentro de ellas, `fc1` y `fc2`
+  un 27 a 29 % del total cada una, `qkv` un 20 a 22 %, `proj` un 7 % y los logits un 4 a 5 %
+  en el decode.
+- **La atención:** de 8 a 14 % del decode con 255 tokens de contexto y de 6 a 9 % del prefill
+  de 256.
+- **La GELU pesa más de lo que parece:** son 6144 llamadas a `erf` por token. A 20 o 40 ns
+  cada una, de 3 a 7 %.
+- **LayerNorm, la convolución, los embeddings y las sumas:** menos de 2 % entre todas.
+- **Velocidad de las capas lineales:** entre 2,5 y 3 GFLOP/s. El producto escalar suma sobre un
+  solo acumulador y sin `-ffast-math` el compilador no puede repartirlo, así que queda limitado
+  por lo que tarda una suma en terminar antes de empezar la siguiente.
+- **Con la cantidad de filas:** el tiempo por fila de cada operación, constante dentro de un
+  10 %, salvo la atención, que crece con el cuadrado.
+- **La suma de las partes:** los tiempos de las operaciones, sumados según cuántas veces las
+  llama el modelo, a menos de 5 % del prefill y del decode medidos enteros.
+
+### Qué se compara
+
+Trece operaciones del motor, cada una con 1, 4, 16, 64 y 256 filas (una fila por posición de
+la secuencia), sobre los pesos de la primera capa del modelo entrenado y sobre datos que salen
+de ellos. En la misma corrida se miden además el modelo entero: un prefill de 256 tokens y un
+paso de decode con 255 de contexto.
+
+La atención se mide de dos formas: `attention`, con una consulta por fila desde la posición 0,
+que es lo que hace el prefill; y `attention_step`, con una sola consulta sobre tantas claves
+como filas, que es lo que hace el decode.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento. Una operación de menos de 2 ms se repite dentro
+de cada corrida hasta durar eso. La GELU trabaja en el lugar, así que en cada repetición se le
+devuelve su entrada con una copia que queda dentro del tiempo.
+
+El reparto sale de multiplicar la mediana de cada operación por las veces que el modelo la
+llama: tres LayerNorm, una convolución, cuatro capas lineales, una atención y una GELU por
+capa, y los logits una vez.
+
+```
+./build/kernels_bench --csv results/rtx3060ti/kernels.csv
+```
+
+### Resultado
+
+Qué parte se lleva cada operación:
+
+| Operación | En un prefill de 256 tokens | Parte | En un paso de decode con 255 de contexto | Parte |
+|---|---:|---:|---:|---:|
+| `linear_fc2`, de 1024 a 256 | 283,0 ms | 33,6 % | 1,107 ms | 31,1 % |
+| `linear_fc1`, de 256 a 1024 | 258,8 ms | 30,7 % | 1,004 ms | 28,2 % |
+| `linear_qkv`, de 256 a 768 | 193,3 ms | 22,9 % | 0,753 ms | 21,1 % |
+| `linear_proj`, de 256 a 256 | 64,4 ms | 7,6 % | 0,251 ms | 7,0 % |
+| Atención | 30,7 ms | 3,6 % | 0,242 ms | 6,8 % |
+| Logits, de 256 a 1024 | 0,2 ms | 0,0 % | 0,167 ms | 4,7 % |
+| GELU | 10,3 ms | 1,2 % | 0,028 ms | 0,8 % |
+| LayerNorm | 1,9 ms | 0,2 % | 0,008 ms | 0,2 % |
+| Convolución, sumas, embeddings y guardar claves y valores | 0,7 ms | 0,1 % | 0,003 ms | 0,1 % |
+| **Suma** | **843,3 ms** | | **3,562 ms** | |
+| El modelo entero, medido | 897,2 ms | | 3,912 ms | |
+
+La suma queda 6,0 % por debajo del prefill medido entero y 8,9 % por debajo del paso de
+decode. En la otra corrida, 5,7 % y 10,0 %.
+
+El tiempo por fila de las operaciones que más pesan, en microsegundos:
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| `linear_qkv` | 125,5 | 126,4 | 126,6 | 125,8 | 125,8 |
+| `linear_proj` | 41,8 | 42,0 | 41,9 | 42,5 | 41,9 |
+| `linear_fc1` | 167,3 | 167,5 | 168,1 | 167,9 | 168,5 |
+| `linear_fc2` | 184,4 | 184,2 | 184,0 | 184,1 | 184,3 |
+| `gelu` | 4,73 | 5,05 | 5,27 | 5,77 | 6,73 |
+| `layer_norm` | 0,427 | 0,423 | 0,422 | 0,423 | 0,422 |
+| `causal_conv` | 0,273 | 0,274 | 0,270 | 0,269 | 0,272 |
+| `attention` | 0,30 | 0,52 | 1,45 | 5,12 | 20,0 |
+
+![Tiempo de cada operación del motor según la cantidad de filas](../results/rtx3060ti/kernels.png)
+
+Las capas lineales corren a 3,1 GFLOP/s con 1 fila y con 256, salvo `linear_fc2`, a 2,85. La
+atención de un paso de decode cuesta 39 ns por clave y por cabeza. La GELU, 4,6 ns por valor
+con una fila y 6,6 ns con 256.
+
+Dispersión: el rango entre cuartiles es de 0,7 % en la fila típica; la peor, la GELU con 256
+filas, llega a 9,2 %. Entre las dos corridas las medianas cambiaron entre 1 y 3,5 %, salvo la
+de guardar las claves y los valores de una fila, que son 40 ns y cambió 18 %.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Capas lineales, en el decode | 80 a 85 % | 92,1 % |
+| Capas lineales, en el prefill | 82 a 88 % | 94,8 % |
+| `fc1`, `fc2`, `qkv`, `proj` y logits, en el decode | 27 a 29, 27 a 29, 20 a 22, 7 y 4 a 5 % | 28,2, 31,1, 21,1, 7,0 y 4,7 % |
+| Atención, en el decode | 8 a 14 % | 6,8 % |
+| Atención, en el prefill | 6 a 9 % | 3,6 % |
+| GELU | 3 a 7 % | 0,8 % en el decode y 1,2 % en el prefill |
+| LayerNorm, convolución, embeddings y sumas | menos de 2 % | 0,3 % |
+| Velocidad de las capas lineales | 2,5 a 3 GFLOP/s | 3,1 GFLOP/s; 2,85 en `fc2` |
+| Tiempo por fila constante dentro de 10 % | Sí, salvo la atención | Sí, salvo la atención y la GELU |
+| La suma de las partes, frente al modelo entero | a menos de 5 % | 6,0 y 8,9 % menos |
+
+Acerté el reparto entre las capas lineales. En lo demás me equivoqué hacia el mismo lado: todo
+lo que no es una capa lineal pesa menos de lo que supuse.
+
+- **`erf` es cinco veces más barata de lo que creía:** 4,6 ns por valor, no entre 20 y 40. La
+  GELU no llega al 1 % del decode.
+- **La atención hace sus cuentas al doble de velocidad que las capas lineales.** Por clave y
+  por cabeza son 256 operaciones en 39 ns: 6,5 GFLOP/s frente a 3,1. No medí por qué; la parte
+  que mezcla los valores es una suma de vectores, que el compilador puede vectorizar, y el
+  producto escalar de las capas lineales no.
+- **El tiempo por fila de la GELU sube 42 % entre 1 y 256 filas.** Con 256 filas son 1 MB de
+  entrada y 1 MB de salida, y la copia que le devuelve su entrada va dentro del tiempo.
+- **La suma de las partes no llega al modelo entero.** Faltan 6 % en el prefill y 9 % en el
+  decode, en las dos corridas. Es la pregunta de la entrada 8.
+
+Qué significa para el proyecto:
+
+- **Hay un solo lugar donde mirar: las capas lineales,** que son más del 92 % del tiempo. Y
+  corren a 0,64 ns por peso, unas tres veces el ciclo del procesador. Coincide con la
+  explicación que di antes de medir, que cada suma espera a que termine la anterior del mismo
+  acumulador, pero no la comprobé cambiando el código. Es la primera optimización a probar en
+  la CPU, antes que los hilos.
+- **Tener más filas no ayuda.** Cada capa lineal tarda por fila lo mismo con 1 que con 256:
+  esta versión no aprovecha que en el prefill la misma matriz se usa 256 veces seguidas.
+- **En la GPU, las operaciones chicas van a costar más que en la CPU.** Un LayerNorm de una
+  fila tarda 0,43 µs aquí y lanzar un kernel cuesta 8,5 µs (entrada 1). En un paso de decode,
+  LayerNorm, la convolución y la GELU son 31 llamadas: lanzadas una por una serían 0,26 ms
+  solo de costo fijo, el 7 % de lo que tarda hoy el paso entero en un hilo.
+
+Límites:
+
+- Los datos de cada operación salen de la primera capa. Las otras cinco tienen las mismas
+  formas, pero no los mismos valores.
+- `linear_fc2` es 9 % más lenta por peso que las otras capas lineales y no busqué la causa.
+
+### Siguiente
+
+- La entrada 8: por qué el modelo entero tarda más que la suma de sus operaciones.
+- El producto escalar con varios acumuladores o vectorizado, medido contra este.
+- Estas mismas operaciones con varios hilos y como kernels de GPU, en este benchmark.
+
+## 8. Por qué un paso de decode tarda más que la suma de sus operaciones
+
+- **Fecha:** 2026-12-11
+- **Benchmark:** `decode_layers_bench`
+- **Máquina:** `rtx3060ti`, solo su CPU
+- **Datos:** [`results/rtx3060ti/decode_layers.csv`](../results/rtx3060ti/decode_layers.csv)
+- **Figura:** [`decode_layers.png`](../results/rtx3060ti/decode_layers.png)
+
+### Pregunta
+
+En la entrada 7 el modelo entero tardó más que sus operaciones medidas una por una: 6 % más en
+el prefill y 9 % más en el paso de decode, en las dos corridas. ¿Es la memoria caché?
+
+Importa porque dice si el decode en CPU está limitado solo por el cálculo o también por traer
+los pesos desde la memoria, que es lo que el enunciado anticipa para el modelo grande en GPU.
+
+### Qué esperaba
+
+Escrito después de ver esa diferencia y antes de correr este experimento:
+
+- **La explicación que propongo.** Los pesos del modelo son 20 MB y la caché L3 de este
+  procesador es de 16 MB. Cuando una operación se mide sola, repite siempre la misma matriz, de
+  1 MB como mucho, que queda en la caché. En un paso de decode cada matriz se usa una vez y
+  después vienen las otras 24: cuando le vuelve a tocar, ya la desalojaron y hay que traerla
+  de la memoria.
+- **Cómo se comprueba.** Con modelos de pesos al azar iguales al entrenado salvo en la cantidad
+  de capas: 1, 2, 4, 6, 8, 12 y 16, que son de 4,5 a 52 MB de pesos. Si la explicación es
+  correcta, el tiempo por capa de un paso de decode no es constante: con 1 y 2 capas, cuyos
+  pesos entran en la L3, debería estar cerca de los 0,53 ms que suman las operaciones medidas
+  solas; con 6 capas, en los 0,57 ms que ya vi; y con 8 o más, igual o algo más arriba, hasta
+  0,60 ms.
+- **Si estoy equivocado,** el tiempo por capa sale igual con cualquier cantidad de capas, cerca
+  de 0,57 ms, y la diferencia viene de otra cosa.
+
+### Qué se compara
+
+Un paso de decode con 8 tokens de contexto, en siete modelos con pesos al azar iguales al
+entrenado salvo en la cantidad de capas: 1, 2, 4, 6, 8, 12 y 16. Sus pesos ocupan de 4,5 a
+52 MB; la caché L3 del procesador es de 16 MB por cada grupo de cuatro núcleos.
+
+El tiempo por capa es el del paso menos lo que se hace fuera de las capas (el embedding, el
+LayerNorm final y los logits, medidos aparte en la misma corrida: 0,174 ms), dividido por la
+cantidad de capas.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento, dos corridas completas con la máquina en
+reposo. El contexto corto es para que la atención no cuente: lo que cambia entre un modelo y
+otro es solo cuántos pesos hay que recorrer.
+
+```
+./build/decode_layers_bench --csv results/rtx3060ti/decode_layers.csv
+```
+
+### Resultado
+
+| Capas | Pesos | Un paso de decode | Por capa | Por capa, en la otra corrida |
+|---:|---:|---:|---:|---:|
+| 1 | 4,5 MB | 0,718 ms | 0,544 ms | 0,546 ms |
+| 2 | 7,6 MB | 1,269 ms | 0,548 ms | 0,542 ms |
+| 4 | 14,0 MB | 2,386 ms | 0,553 ms | 0,552 ms |
+| 6 | 20,3 MB | 3,561 ms | 0,565 ms | 0,565 ms |
+| 8 | 26,6 MB | 4,728 ms | 0,569 ms | 0,570 ms |
+| 12 | 39,3 MB | 7,008 ms | 0,570 ms | 0,569 ms |
+| 16 | 52,0 MB | 9,281 ms | 0,569 ms | 0,571 ms |
+
+![Tiempo por capa de un paso de decode según la cantidad de capas del modelo](../results/rtx3060ti/decode_layers.png)
+
+Las operaciones de una capa medidas solas, sin la atención, suman 0,526 ms (entrada 7). El
+rango entre cuartiles no pasa de 1 % y las dos corridas difieren menos de 1 %.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Tiempo por capa con 1 y 2 capas | cerca de 0,53 ms | 0,544 a 0,548 ms |
+| Con 6 capas | 0,57 ms | 0,565 ms |
+| Con 8 o más | igual o más, hasta 0,60 ms | 0,569 a 0,571 ms |
+| ¿Cambia con la cantidad de capas? | Sí | Sí: sube 4,5 % y después no sube más |
+
+- **La caché explica la mitad de la diferencia.** El tiempo por capa sube de 0,545 a 0,570 ms
+  justo donde los pesos dejan de entrar en la L3: entre 14 y 27 MB. Con más pesos ya no sube,
+  porque todos vienen de la memoria.
+- **La otra mitad sigue ahí con un modelo que entra entero en la L3.** Con una sola capa, la
+  capa cuesta 0,544 ms y sus operaciones medidas solas suman 0,526: 3,5 % más. Esperaba que
+  con pocos pesos la diferencia desapareciera y no desapareció. No sé de dónde sale. Una
+  posibilidad sin comprobar es la caché L2, de 512 KB: medida sola, una matriz chica como la de
+  `proj` queda ahí, y dentro del modelo la desalojan las otras.
+- **El decode en un hilo está limitado por el cálculo, no por la memoria.** Traer los pesos
+  desde la memoria le agrega menos de 5 %.
+
+Qué significa para el proyecto:
+
+- **Hoy la memoria no es el problema, pero lo va a ser.** Cada token generado recorre los 20 MB
+  de pesos una vez, y eso no cambia cuando el cálculo se acelera. Si las capas lineales corren
+  varias veces más rápido con vectorización o con hilos, la parte que es traer los pesos va a
+  pesar varias veces más. Es una previsión mía, no una medición.
+- **Medir una operación sola es optimista.** Lo que se mida operación por operación, en CPU o
+  en GPU, hay que confirmarlo con el modelo entero.
+
+Límites:
+
+- Los pesos son al azar, no los entrenados. Con 6 capas el paso tarda lo mismo que el del
+  modelo entrenado en la entrada 6 (3,56 ms), así que no parece cambiar nada.
+- Es un solo contexto, de 8 tokens.
+
+### Siguiente
+
+- Repetir esta comparación cuando las capas lineales estén optimizadas, para ver si la memoria
+  empieza a pesar como preveo.
+- Buscar la mitad que falta: medir un modelo de una capa con las operaciones en el mismo orden
+  que el motor.

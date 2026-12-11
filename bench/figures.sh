@@ -42,3 +42,40 @@ for summary in results/*/training/summary.csv; do
     --reference "validación de base_s1337 al terminar=$base_val" \
     --title "Pérdida del modelo elegido, entrenado con 6000 pasos"
 done
+
+for csv in results/*/prefill.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" \
+    --title "Tiempo del prefill según el largo del prompt, en un hilo de CPU" \
+    --xlabel "tokens del prompt"
+done
+
+for csv in results/*/decode.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" \
+    --title "Tiempo de generar un token según el contexto, con y sin KV cache, en un hilo de CPU" \
+    --xlabel "tokens que ya hay en el contexto"
+  plot "$csv" --view speedup --baseline cpu_seq_no_cache --series cpu_seq \
+    --title "Cuántas veces más rápido es generar un token con el KV cache que recalculando la secuencia" \
+    --xlabel "tokens que ya hay en el contexto"
+  plot "$csv" --series cpu_seq,cpu_seq_window64 --out "$(dirname "$csv")/decode_cache.png" \
+    --title "Tiempo de un paso de decode con KV cache, con y sin ventana de 64 tokens" \
+    --xlabel "tokens que ya hay en el contexto"
+done
+
+kernel_series="cpu_seq kernel=layer_norm,cpu_seq kernel=causal_conv,cpu_seq kernel=linear_qkv"
+kernel_series="$kernel_series,cpu_seq kernel=attention,cpu_seq kernel=linear_proj"
+kernel_series="$kernel_series,cpu_seq kernel=linear_fc1,cpu_seq kernel=gelu,cpu_seq kernel=linear_fc2"
+for csv in results/*/kernels.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x rows --series "$kernel_series" \
+    --title "Tiempo de cada operación del motor según la cantidad de filas, en un hilo de CPU" \
+    --xlabel "filas, una por posición de la secuencia"
+done
+
+for csv in results/*/decode_layers.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --series cpu_seq_per_layer \
+    --title "Tiempo por capa de un paso de decode según la cantidad de capas del modelo, en un hilo de CPU" \
+    --xlabel "capas del modelo"
+done

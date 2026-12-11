@@ -102,6 +102,12 @@ Weights::Weights(const Config& config, std::vector<float> values)
   ln_f_bias_ = take(d);
 }
 
+Weights Weights::with_window(int window) const {
+  Config config = config_;
+  config.window = window;
+  return Weights(config, values_);
+}
+
 Weights Weights::load(const std::string& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   if (!file) {
