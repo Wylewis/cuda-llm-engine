@@ -12,6 +12,7 @@ regeneran desde los CSV con `./bench/figures.sh`.
 | Nombre | GPU | CPU | Sistema |
 |---|---|---|---|
 | `rtx3060ti` | NVIDIA GeForce RTX 3060 Ti, 8 GB | AMD Ryzen 7 3700X, 8 núcleos y 16 hilos | Windows 10, Docker sobre WSL 2, CUDA 12.1, driver 596.49 |
+| `mac` | Ninguna de NVIDIA | Apple M5 Pro | macOS 26, Apple clang 21. Es donde se escribe el código: sirve para comprobar que los resultados no dependen de la arquitectura, y sus tiempos no se reportan |
 
 ## Corpus
 
@@ -667,3 +668,134 @@ Límites de esta medición:
 - Muestras con temperatura y top-p, cuando exista el sampling.
 - Repetir el entrenamiento en Colab, con `--amp`, para comparar el tiempo con la T4.
 - El punto de comparación con `tokenizers` de Hugging Face, todavía pendiente.
+
+## 5. Cuánto se aparta el motor de CPU de PyTorch
+
+- **Fecha:** 2026-12-11
+- **Prueba:** `reference_test`
+- **Máquinas:** `rtx3060ti` (su CPU) y `mac`
+- **Datos:** [`models/tinystories/reference.json`](../models/tinystories/reference.json) y los
+  modelos mínimos de [`tests/fixtures/`](../tests/fixtures)
+
+### Pregunta
+
+¿El motor en un hilo de CPU da los mismos logits y genera los mismos tokens que PyTorch con el
+modelo entrenado? ¿De qué tamaño es la diferencia?
+
+Es la prueba principal de que el motor está bien. Todo lo que venga después, con hilos o en
+GPU, se compara contra esta versión, así que primero tiene que quedar claro cuánto se aparta
+ella de la referencia.
+
+### Qué esperaba
+
+Escrito antes de comparar por primera vez:
+
+- **Logits.** El motor hace las mismas operaciones que PyTorch en FP32, pero suma en otro orden,
+  y cada suma redondea distinto. Espero un error absoluto máximo entre 10⁻⁵ y 2 · 10⁻⁴ en logits
+  que llegan a 19: un error relativo entre 5 · 10⁻⁷ y 10⁻⁵.
+- **Con el largo del prompt.** Algo más de error en los prompts largos, porque la atención suma
+  más términos, pero del mismo orden.
+- **Tokens generados.** Los mismos 50 tokens en los cuatro prompts que dejan lugar, y el único
+  token del prompt que llena el contexto. Un cambio de token pediría que los dos logits más
+  altos estuvieran a menos de 10⁻⁴ uno del otro en alguno de los 201 pasos.
+- **Entre máquinas.** Errores distintos en la Mac y en la PC, porque el compilador de la Mac
+  funde cada multiplicación con su suma en una sola instrucción y el de la PC no, pero del
+  mismo orden.
+
+### Qué se compara
+
+El motor de CPU (`src/engine/`) contra las salidas que `export.py` calculó con PyTorch 2.5.1 en
+CPU y FP32, para cuatro modelos:
+
+| Modelo | `d_model` | Capas | Cabezas | Contexto | Filtro | Ventana | Pesos |
+|---|---:|---:|---:|---:|---:|---|---|
+| `models/tinystories` | 256 | 6 | 4 | 256 | 4 | sin ventana | Entrenados |
+| `tests/fixtures/window` | 32 | 2 | 4 | 24 | 4 | 6 | Al azar |
+| `tests/fixtures/narrow` | 24 | 3 | 3 | 16 | 2 | sin ventana | Al azar |
+| `tests/fixtures/wide_conv` | 16 | 1 | 2 | 20 | 6 | 10 | Al azar |
+
+Los tres modelos mínimos están porque el entrenado no usa la ventana deslizante ni otros tamaños
+de cabeza o de filtro. Los genera `tests/fixtures/make_fixtures.sh` con el código de referencia.
+
+### Cómo se midió
+
+Para cada prompt de cada `reference.json`:
+
+- **Logits.** El forward completo del motor sobre el prompt, y de ahí los logits de la última
+  posición contra los de PyTorch. El error absoluto es la mayor diferencia entre los
+  `vocab_size` logits; el relativo, esa diferencia dividida por el mayor logit en valor absoluto.
+- **Tokens.** El motor continúa el prompt con prefill y un paso de decode por token, usando el
+  KV cache y eligiendo siempre el token más probable, y se comparan los tokens uno por uno.
+
+En la PC, compilado con g++ 10.5 y `-O3`; en la Mac, con Apple clang 21 y `-O3`. Sin
+`-ffast-math` en ninguna: las sumas se hacen en el orden en que están escritas.
+
+```
+./build/reference_test
+```
+
+### Resultado
+
+El modelo entrenado, en las dos máquinas:
+
+| Prompt, tokens | Mayor logit | Error absoluto, PC | Error absoluto, Mac | Error relativo, PC | Error relativo, Mac | Tokens iguales |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 8,43 | 7,2 · 10⁻⁶ | 5,7 · 10⁻⁶ | 8,5 · 10⁻⁷ | 6,8 · 10⁻⁷ | 50 de 50 |
+| 8 | 11,58 | 7,6 · 10⁻⁶ | 7,6 · 10⁻⁶ | 6,6 · 10⁻⁷ | 6,6 · 10⁻⁷ | 50 de 50 |
+| 32 | 15,01 | 1,3 · 10⁻⁵ | 9,5 · 10⁻⁶ | 8,9 · 10⁻⁷ | 6,4 · 10⁻⁷ | 50 de 50 |
+| 128 | 16,81 | 8,1 · 10⁻⁶ | 1,4 · 10⁻⁵ | 4,8 · 10⁻⁷ | 8,2 · 10⁻⁷ | 50 de 50 |
+| 256 | 18,97 | 1,1 · 10⁻⁵ | 1,1 · 10⁻⁵ | 5,5 · 10⁻⁷ | 6,0 · 10⁻⁷ | 1 de 1 |
+
+Los modelos mínimos, cuyos logits son de décimas. El peor de sus cuatro prompts:
+
+| Modelo | Error absoluto, PC | Error absoluto, Mac | Error relativo, PC | Error relativo, Mac | Tokens iguales |
+|---|---:|---:|---:|---:|---|
+| `window` | 6,0 · 10⁻⁸ | 6,0 · 10⁻⁸ | 2,2 · 10⁻⁷ | 2,4 · 10⁻⁷ | 58 de 58 |
+| `narrow` | 4,5 · 10⁻⁸ | 5,2 · 10⁻⁸ | 1,9 · 10⁻⁷ | 2,3 · 10⁻⁷ | 40 de 40 |
+| `wide_conv` | 4,2 · 10⁻⁸ | 4,5 · 10⁻⁸ | 2,0 · 10⁻⁷ | 2,2 · 10⁻⁷ | 52 de 52 |
+
+En total, los 351 tokens generados son los de PyTorch en las dos máquinas.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Error absoluto en el modelo entrenado | 10⁻⁵ a 2 · 10⁻⁴ | 5,7 · 10⁻⁶ a 1,4 · 10⁻⁵ |
+| Error relativo | 5 · 10⁻⁷ a 10⁻⁵ | 4,8 · 10⁻⁷ a 8,9 · 10⁻⁷ |
+| Más error en los prompts largos | Sí, del mismo orden | Sin tendencia clara |
+| Tokens generados | Todos iguales | Los 351 iguales |
+| Entre máquinas | Distinto, del mismo orden | Distinto, del mismo orden |
+
+- **El motor reproduce a PyTorch.** El error quedó en el borde bajo de lo que esperaba, y en
+  varios prompts por debajo: menos de 10⁻⁶ relativo, que son unas pocas unidades del último
+  dígito de un `float`.
+- **El largo del prompt no lo empeora de forma clara.** En la Mac el peor es el prompt de 128
+  tokens y en la PC el de 32. Esperaba verlo crecer con el largo y no se ve.
+- **La ventana deslizante también coincide,** en dos tamaños (6 y 10) y con prompts más largos
+  que la ventana.
+- **Los límites de la prueba:** 10⁻⁴ de error absoluto y 10⁻⁵ de error relativo. El enunciado
+  propone alrededor de 10⁻³; exijo diez veces menos porque el motor hace las mismas operaciones
+  y solo cambia el orden de las sumas, y lo medido queda siete veces por debajo de ese límite.
+  El relativo es el que vale para los modelos con pesos al azar.
+
+Antes de dar por buena la prueba introduje 24 errores a propósito en el motor, uno por vez: la
+GELU aproximada, la varianza no sesgada, el filtro de la convolución al revés, una clave de más
+en la ventana, claves y valores intercambiados y otros. Las pruebas detectaron los 24. Uno, usar
+en el tercer LayerNorm los pesos del segundo, solo lo ve la comparación con PyTorch: ninguna
+prueba unitaria puede saber cómo se conectan las capas. Y los dos errores de la ventana solo los
+veían las pruebas unitarias hasta que agregué los modelos mínimos.
+
+Límites:
+
+- Son 5 prompts del modelo entrenado y 12 de los mínimos. Un error que solo aparezca con otros
+  datos no se vería.
+- La referencia se calculó en una sola máquina, la PC. No comprobé cuánto cambian las salidas
+  de PyTorch entre máquinas o versiones.
+- El motor procesa una secuencia por vez. El lote, donde cada petición va por su propia
+  posición, llega con el servidor.
+
+### Siguiente
+
+- Medir el motor: el prefill según el largo del prompt y el decode con y sin KV cache.
+- La versión con varios hilos y los kernels de GPU, que se comparan contra esta.
+- Los modelos grandes con pesos al azar que pide el enunciado, para medir.

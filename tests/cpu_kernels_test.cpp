@@ -1,0 +1,456 @@
+// Cada operacion del motor de CPU contra valores calculados a mano o contra su
+// definicion escrita de la forma mas directa, en doble precision.
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "expect.h"
+#include "src/engine/cpu_kernels.h"
+
+namespace {
+
+namespace cpu = engine::cpu;
+
+constexpr float TOLERANCE = 1e-5f;
+
+bool close(const std::vector<float>& actual, const std::vector<float>& expected) {
+  return actual.size() == expected.size() &&
+         test::max_abs_error(actual.data(), expected.data(), static_cast<int>(actual.size())) <=
+             TOLERANCE;
+}
+
+// Valores entre -1 y 1, siempre los mismos.
+std::vector<float> pseudo_random(std::size_t count, std::uint32_t seed) {
+  std::vector<float> values(count);
+  std::uint32_t state = seed;
+  for (float& value : values) {
+    state = state * 1664525u + 1013904223u;
+    value = static_cast<float>(state >> 8) / 8388608.0f - 1.0f;
+  }
+  return values;
+}
+
+void test_embed() {
+  const std::vector<float> tok_emb = {1, 2, 3, 4, 5, 6};
+  const std::vector<float> pos_emb = {10, 20, 30, 40, 50, 60, 70, 80};
+  const std::uint16_t tokens[] = {2, 0};
+  std::vector<float> x(4);
+  cpu::embed(tokens, 1, tok_emb.data(), pos_emb.data(), x.data(), 2, 2);
+  EXPECT_TRUE((x == std::vector<float>{35, 46, 51, 62}));
+}
+
+void test_layer_norm() {
+  // Media 2.5 y varianza sesgada 1.25.
+  const std::vector<float> x = {1, 2, 3, 4, 7, 7, 7, 7};
+  const std::vector<float> ones = {1, 1, 1, 1};
+  const std::vector<float> zeros = {0, 0, 0, 0};
+  std::vector<float> y(8);
+  cpu::layer_norm(x.data(), ones.data(), zeros.data(), y.data(), 2, 4);
+  const float unit = 1.0f / std::sqrt(1.25f + 1e-5f);
+  EXPECT_TRUE(close(y, {-1.5f * unit, -0.5f * unit, 0.5f * unit, 1.5f * unit, 0, 0, 0, 0}));
+
+  const std::vector<float> weight = {2, 0.5f, -1, 3};
+  const std::vector<float> bias = {0.1f, 0.2f, 0.3f, 0.4f};
+  cpu::layer_norm(x.data(), weight.data(), bias.data(), y.data(), 2, 4);
+  EXPECT_TRUE(close(y,
+                    {-3.0f * unit + 0.1f,
+                     -0.25f * unit + 0.2f,
+                     -0.5f * unit + 0.3f,
+                     4.5f * unit + 0.4f,
+                     // Una fila constante queda en el bias: no divide por cero.
+                     0.1f,
+                     0.2f,
+                     0.3f,
+                     0.4f}));
+
+  // Con una varianza de 1.25e-6, el resultado lo decide eps = 1e-5.
+  const std::vector<float> small = {0.001f, 0.002f, 0.003f, 0.004f};
+  std::vector<float> normalized(4);
+  cpu::layer_norm(small.data(), ones.data(), zeros.data(), normalized.data(), 1, 4);
+  const float small_unit = 0.001f / std::sqrt(1.25e-6f + 1e-5f);
+  EXPECT_TRUE(close(
+      normalized, {-1.5f * small_unit, -0.5f * small_unit, 0.5f * small_unit, 1.5f * small_unit}));
+}
+
+void test_linear() {
+  // x de 2 x 3 y una matriz de 2 x 3, como nn.Linear(3, 2).
+  const std::vector<float> x = {1, 2, 3, -1, 0, 4};
+  const std::vector<float> weight = {1, 0, 2, 0.5f, -1, 1};
+  const std::vector<float> bias = {10, 20};
+  std::vector<float> y(4);
+  cpu::linear(x.data(), weight.data(), bias.data(), y.data(), 2, 3, 2);
+  EXPECT_TRUE((y == std::vector<float>{17, 21.5f, 17, 23.5f}));
+
+  cpu::linear(x.data(), weight.data(), nullptr, y.data(), 2, 3, 2);
+  EXPECT_TRUE((y == std::vector<float>{7, 1.5f, 7, 3.5f}));
+}
+
+void test_gelu() {
+  std::vector<float> x = {0, 1, -1, 3, -3, 0.5f, -10};
+  std::vector<float> expected;
+  for (const float value : x) {
+    const double v = value;
+    expected.push_back(static_cast<float>(0.5 * v * (1.0 + std::erf(v / std::sqrt(2.0)))));
+  }
+  cpu::gelu(x.data(), x.size());
+  EXPECT_TRUE(close(x, expected));
+  EXPECT_TRUE(x[0] == 0.f);
+  EXPECT_TRUE(std::fabs(x[1] - 0.8413447f) <= TOLERANCE);
+  EXPECT_TRUE(std::fabs(x[2] + 0.1586553f) <= TOLERANCE);
+}
+
+void test_add() {
+  std::vector<float> y = {1, 2, 3};
+  const std::vector<float> x = {10, -2, 0.5f};
+  cpu::add(y.data(), x.data(), 3);
+  EXPECT_TRUE((y == std::vector<float>{11, 0, 3.5f}));
+}
+
+void test_causal_conv() {
+  // Dos canales, filtro de tres posiciones: el ultimo peso multiplica a la
+  // posicion actual y los anteriores a las dos que la preceden.
+  const std::vector<float> weight = {1, 10, 100, -1, 0, 2};
+  const std::vector<float> bias = {0.5f, -0.5f};
+  const std::vector<float> x = {1, 1, 2, 3, 4, 5, 8, 7};
+  const std::vector<float> expected = {100.5f, 1.5f, 210.5f, 5.5f, 421.5f, 8.5f, 842.5f, 10.5f};
+
+  std::vector<float> history(4, 0.f);
+  std::vector<float> y(8);
+  cpu::causal_conv(x.data(), history.data(), weight.data(), bias.data(), y.data(), 4, 2, 3);
+  EXPECT_TRUE(y == expected);
+
+  // Por partes da lo mismo: la historia lleva las filas que cada parte necesita.
+  for (const int first_part : {1, 2, 3}) {
+    std::vector<float> chunked(8, -1.f);
+    std::fill(history.begin(), history.end(), 0.f);
+    cpu::causal_conv(
+        x.data(), history.data(), weight.data(), bias.data(), chunked.data(), first_part, 2, 3);
+    cpu::shift_history(history.data(), x.data(), first_part, 2, 3);
+    cpu::causal_conv(x.data() + 2 * first_part,
+                     history.data(),
+                     weight.data(),
+                     bias.data(),
+                     chunked.data() + 2 * first_part,
+                     4 - first_part,
+                     2,
+                     3);
+    EXPECT_TRUE(chunked == expected);
+  }
+
+  // De a una fila, como en el decode.
+  std::vector<float> stepped(8);
+  std::fill(history.begin(), history.end(), 0.f);
+  for (int t = 0; t < 4; ++t) {
+    cpu::causal_conv(x.data() + 2 * t,
+                     history.data(),
+                     weight.data(),
+                     bias.data(),
+                     stepped.data() + 2 * t,
+                     1,
+                     2,
+                     3);
+    cpu::shift_history(history.data(), x.data() + 2 * t, 1, 2, 3);
+  }
+  EXPECT_TRUE(stepped == expected);
+
+  // Con un filtro de una posicion no hay historia.
+  const std::vector<float> narrow = {3, -2};
+  cpu::causal_conv(x.data(), nullptr, narrow.data(), bias.data(), y.data(), 4, 2, 1);
+  EXPECT_TRUE((y == std::vector<float>{3.5f, -2.5f, 6.5f, -6.5f, 12.5f, -10.5f, 24.5f, -14.5f}));
+  cpu::shift_history(nullptr, x.data(), 4, 2, 1);
+}
+
+void test_shift_history() {
+  // Filtro de tres posiciones y un canal: se guardan las dos ultimas filas.
+  std::vector<float> history = {1, 2};
+  const std::vector<float> x = {3, 4, 5};
+  cpu::shift_history(history.data(), x.data(), 1, 1, 3);
+  EXPECT_TRUE((history == std::vector<float>{2, 3}));
+  cpu::shift_history(history.data(), x.data(), 2, 1, 3);
+  EXPECT_TRUE((history == std::vector<float>{3, 4}));
+  cpu::shift_history(history.data(), x.data(), 3, 1, 3);
+  EXPECT_TRUE((history == std::vector<float>{4, 5}));
+
+  // Con cuatro posiciones y dos canales, una fila nueva desplaza a la mas vieja.
+  std::vector<float> wide = {1, 1, 2, 2, 3, 3};
+  const std::vector<float> row = {9, 8};
+  cpu::shift_history(wide.data(), row.data(), 1, 2, 4);
+  EXPECT_TRUE((wide == std::vector<float>{2, 2, 3, 3, 9, 8}));
+}
+
+void test_store_keys_values() {
+  // Dos cabezas de dos dimensiones y lugar para tres posiciones.
+  const std::vector<float> qkv = {
+      // q            k               v
+      0, 0, 0, 0, 11, 12, 13, 14, 21, 22, 23, 24, 0, 0, 0, 0, 31, 32, 33, 34, 41, 42, 43, 44,
+  };
+  std::vector<float> keys(12, 0.f);
+  std::vector<float> values(12, 0.f);
+  cpu::store_keys_values(qkv.data(), keys.data(), values.data(), 2, 1, 2, 2, 3);
+  // Cabeza 0: posiciones 0, 1 y 2; despues la cabeza 1.
+  EXPECT_TRUE((keys == std::vector<float>{0, 0, 11, 12, 31, 32, 0, 0, 13, 14, 33, 34}));
+  EXPECT_TRUE((values == std::vector<float>{0, 0, 21, 22, 41, 42, 0, 0, 23, 24, 43, 44}));
+}
+
+// La atencion segun su definicion, sin cuidar nada mas que la claridad.
+std::vector<float> reference_attention(const std::vector<float>& queries,
+                                       const std::vector<float>& keys,
+                                       const std::vector<float>& values,
+                                       int positions,
+                                       int n_heads,
+                                       int head_dim,
+                                       int window) {
+  const int d_model = n_heads * head_dim;
+  std::vector<float> out(static_cast<std::size_t>(positions) * d_model);
+  for (int p = 0; p < positions; ++p) {
+    for (int h = 0; h < n_heads; ++h) {
+      std::vector<double> weights;
+      std::vector<int> allowed;
+      for (int k = 0; k <= p; ++k) {
+        if (window > 0 && p - k >= window) {
+          continue;
+        }
+        double dot = 0.0;
+        for (int j = 0; j < head_dim; ++j) {
+          dot += static_cast<double>(
+                     queries[static_cast<std::size_t>(p * d_model + h * head_dim + j)]) *
+                 keys[static_cast<std::size_t>((h * positions + k) * head_dim + j)];
+        }
+        weights.push_back(std::exp(dot / std::sqrt(static_cast<double>(head_dim))));
+        allowed.push_back(k);
+      }
+      double total = 0.0;
+      for (const double weight : weights) {
+        total += weight;
+      }
+      for (int j = 0; j < head_dim; ++j) {
+        double mixed = 0.0;
+        for (std::size_t i = 0; i < allowed.size(); ++i) {
+          mixed += weights[i] / total *
+                   values[static_cast<std::size_t>((h * positions + allowed[i]) * head_dim + j)];
+        }
+        out[static_cast<std::size_t>(p * d_model + h * head_dim + j)] = static_cast<float>(mixed);
+      }
+    }
+  }
+  return out;
+}
+
+void test_attention_matches_definition() {
+  const int positions = 6;
+  const int n_heads = 2;
+  const int head_dim = 3;
+  const int d_model = n_heads * head_dim;
+  const std::vector<float> queries =
+      pseudo_random(static_cast<std::size_t>(positions * d_model), 1);
+  const std::vector<float> keys = pseudo_random(static_cast<std::size_t>(positions * d_model), 2);
+  const std::vector<float> values = pseudo_random(static_cast<std::size_t>(positions * d_model), 3);
+
+  for (const int window : {0, 1, 2, 4, 6, 100}) {
+    const std::vector<float> expected =
+        reference_attention(queries, keys, values, positions, n_heads, head_dim, window);
+
+    std::vector<float> whole(expected.size());
+    cpu::attention(queries.data(),
+                   d_model,
+                   keys.data(),
+                   values.data(),
+                   whole.data(),
+                   positions,
+                   0,
+                   n_heads,
+                   head_dim,
+                   positions,
+                   window);
+    EXPECT_TRUE(close(whole, expected));
+
+    // Una consulta por vez desde su posicion, como en el decode.
+    std::vector<float> stepped(expected.size());
+    for (int p = 0; p < positions; ++p) {
+      cpu::attention(queries.data() + p * d_model,
+                     d_model,
+                     keys.data(),
+                     values.data(),
+                     stepped.data() + p * d_model,
+                     1,
+                     p,
+                     n_heads,
+                     head_dim,
+                     positions,
+                     window);
+    }
+    EXPECT_TRUE(stepped == whole);
+  }
+
+  // Sin ventana, la ventana del tamano de la secuencia y una mas grande dan lo mismo.
+  const std::vector<float> full =
+      reference_attention(queries, keys, values, positions, n_heads, head_dim, 0);
+  EXPECT_TRUE(full == reference_attention(queries, keys, values, positions, n_heads, head_dim, 6));
+  // Y una ventana mas corta, no.
+  EXPECT_TRUE(
+      !close(full, reference_attention(queries, keys, values, positions, n_heads, head_dim, 2)));
+}
+
+void test_attention_simple_cases() {
+  const int positions = 4;
+  const int n_heads = 2;
+  const int head_dim = 2;
+  const int d_model = 4;
+  const std::vector<float> values = pseudo_random(static_cast<std::size_t>(positions * d_model), 7);
+  const std::vector<float> queries =
+      pseudo_random(static_cast<std::size_t>(positions * d_model), 8);
+  std::vector<float> out(static_cast<std::size_t>(positions * d_model));
+
+  // Con todas las claves en cero cada posicion promedia los valores que ve.
+  const std::vector<float> zero_keys(static_cast<std::size_t>(positions * d_model), 0.f);
+  cpu::attention(queries.data(),
+                 d_model,
+                 zero_keys.data(),
+                 values.data(),
+                 out.data(),
+                 positions,
+                 0,
+                 n_heads,
+                 head_dim,
+                 positions,
+                 0);
+  for (int p = 0; p < positions; ++p) {
+    for (int h = 0; h < n_heads; ++h) {
+      for (int j = 0; j < head_dim; ++j) {
+        float mean = 0.f;
+        for (int k = 0; k <= p; ++k) {
+          mean += values[static_cast<std::size_t>((h * positions + k) * head_dim + j)];
+        }
+        mean /= static_cast<float>(p + 1);
+        EXPECT_TRUE(std::fabs(out[static_cast<std::size_t>(p * d_model + h * head_dim + j)] -
+                              mean) <= TOLERANCE);
+      }
+    }
+  }
+
+  // Con ventana 1 cada posicion solo se ve a si misma: sale su propio valor.
+  const std::vector<float> keys = pseudo_random(static_cast<std::size_t>(positions * d_model), 9);
+  cpu::attention(queries.data(),
+                 d_model,
+                 keys.data(),
+                 values.data(),
+                 out.data(),
+                 positions,
+                 0,
+                 n_heads,
+                 head_dim,
+                 positions,
+                 1);
+  for (int p = 0; p < positions; ++p) {
+    for (int h = 0; h < n_heads; ++h) {
+      for (int j = 0; j < head_dim; ++j) {
+        EXPECT_TRUE(out[static_cast<std::size_t>(p * d_model + h * head_dim + j)] ==
+                    values[static_cast<std::size_t>((h * positions + p) * head_dim + j)]);
+      }
+    }
+  }
+
+  // Las consultas pueden venir dentro de filas mas anchas, como las de qkv.
+  std::vector<float> wide(static_cast<std::size_t>(positions * 3 * d_model), 99.f);
+  for (int p = 0; p < positions; ++p) {
+    for (int c = 0; c < d_model; ++c) {
+      wide[static_cast<std::size_t>(p * 3 * d_model + c)] =
+          queries[static_cast<std::size_t>(p * d_model + c)];
+    }
+  }
+  std::vector<float> narrow_out(out.size());
+  std::vector<float> wide_out(out.size());
+  cpu::attention(queries.data(),
+                 d_model,
+                 keys.data(),
+                 values.data(),
+                 narrow_out.data(),
+                 positions,
+                 0,
+                 n_heads,
+                 head_dim,
+                 positions,
+                 0);
+  cpu::attention(wide.data(),
+                 3 * d_model,
+                 keys.data(),
+                 values.data(),
+                 wide_out.data(),
+                 positions,
+                 0,
+                 n_heads,
+                 head_dim,
+                 positions,
+                 0);
+  EXPECT_TRUE(wide_out == narrow_out);
+
+  // Una posicion no depende de las claves y los valores que vienen despues.
+  std::vector<float> later_keys = keys;
+  std::vector<float> later_values = values;
+  for (int h = 0; h < n_heads; ++h) {
+    for (int j = 0; j < head_dim; ++j) {
+      later_keys[static_cast<std::size_t>((h * positions + 3) * head_dim + j)] += 5.f;
+      later_values[static_cast<std::size_t>((h * positions + 3) * head_dim + j)] -= 5.f;
+    }
+  }
+  std::vector<float> changed_out(out.size());
+  cpu::attention(queries.data(),
+                 d_model,
+                 later_keys.data(),
+                 later_values.data(),
+                 changed_out.data(),
+                 positions,
+                 0,
+                 n_heads,
+                 head_dim,
+                 positions,
+                 0);
+  for (int i = 0; i < 3 * d_model; ++i) {
+    EXPECT_TRUE(changed_out[static_cast<std::size_t>(i)] ==
+                narrow_out[static_cast<std::size_t>(i)]);
+  }
+  EXPECT_TRUE(changed_out[static_cast<std::size_t>(3 * d_model)] !=
+              narrow_out[static_cast<std::size_t>(3 * d_model)]);
+}
+
+void test_attention_with_large_scores() {
+  // Puntajes de miles: sin restar el maximo, la exponencial desbordaria.
+  const std::vector<float> queries = {100, 100};
+  const std::vector<float> keys = {100, 100, 99, 100};
+  const std::vector<float> values = {1, 2, 3, 4};
+  std::vector<float> out(2);
+  cpu::attention(queries.data(), 2, keys.data(), values.data(), out.data(), 1, 1, 1, 2, 2, 0);
+  EXPECT_TRUE(std::isfinite(out[0]) && std::isfinite(out[1]));
+  // La primera clave gana por 100 / sqrt(2): se lleva todo el peso.
+  EXPECT_TRUE(close(out, {1, 2}));
+}
+
+void test_argmax() {
+  const std::vector<float> values = {-1, 3, 2, 3, 0};
+  EXPECT_TRUE(cpu::argmax(values.data(), 5) == 1);
+  EXPECT_TRUE(cpu::argmax(values.data(), 1) == 0);
+  EXPECT_TRUE(cpu::argmax(values.data() + 2, 3) == 1);
+  const std::vector<float> negative = {-5, -2, -9};
+  EXPECT_TRUE(cpu::argmax(negative.data(), 3) == 1);
+}
+
+}
+
+int main() {
+  test_embed();
+  test_layer_norm();
+  test_linear();
+  test_gelu();
+  test_add();
+  test_causal_conv();
+  test_shift_history();
+  test_store_keys_values();
+  test_attention_matches_definition();
+  test_attention_simple_cases();
+  test_attention_with_large_scores();
+  test_argmax();
+  return test::finish("cpu_kernels_test");
+}

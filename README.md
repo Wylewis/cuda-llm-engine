@@ -12,8 +12,9 @@ el código de referencia en PyTorch están en el
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
 tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
-tokens de entrenamiento y el modelo entrenado con sus salidas de referencia; cada parte del
-proyecto entra por su propio pull request.
+tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor en un hilo
+de CPU, que ya reproduce a PyTorch y escribe texto; cada parte del proyecto entra por su propio
+pull request.
 
 ## Qué construye
 
@@ -133,6 +134,39 @@ El último comando muestra como texto los prompts de referencia y lo que el mode
 entrenamiento no tiene por qué dar los mismos pesos, y por eso los que se usan están en el
 repositorio. `./bench/training_bench.sh <maquina>` repite los seis entrenamientos de la
 comparación y `bench/plot_losses.py` dibuja la curva de pérdida de cada uno.
+
+## Motor
+
+El forward del modelo en C++, por ahora en un hilo de CPU ([`src/engine/`](src/engine)). Hace
+el cálculo de dos maneras que dan lo mismo: el forward completo de una secuencia, y por partes
+con un KV cache, con un prefill del prompt y un paso de decode por cada token nuevo. Esta
+versión es la referencia del motor: la de varios hilos y los kernels de GPU se comparan contra
+ella.
+
+```
+./build/generate models/tinystories "Once upon a time" 60
+```
+
+Continúa el texto eligiendo cada vez el token más probable:
+
+> Once upon a time, a little girl named Sue found the perfect box under her bed. She was very
+> happy and wanted to show her mom. Sue opened the box and found a pretty doll.
+
+Con el prompt vacío escribe un cuento desde el principio y se detiene cuando el modelo lo
+cierra.
+
+La prueba de que el motor está bien es que da lo mismo que PyTorch. `reference_test` compara,
+para cada prompt de referencia, los logits de la última posición y los tokens generados:
+
+| Modelo | Mayor error en los logits | Relativo al mayor logit | Tokens generados |
+|---|---:|---:|---|
+| El entrenado, 5 prompts | 1,4 · 10⁻⁵ | 8,9 · 10⁻⁷ | 201 de 201 iguales |
+| Tres modelos mínimos con pesos al azar, 12 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 150 de 150 iguales |
+
+Los modelos mínimos de [`tests/fixtures/`](tests/fixtures) cubren lo que el entrenado no usa,
+como la ventana deslizante. La prueba exige menos de 10⁻⁴ de error absoluto y de 10⁻⁵ relativo,
+diez veces menos que lo que propone el enunciado; el detalle está en la entrada 5 de la
+[bitácora](docs/bitacora.md).
 
 ## Benchmarks
 
