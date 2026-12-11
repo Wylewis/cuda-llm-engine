@@ -72,6 +72,8 @@ enable_testing()
 function(add_engine_test name)
   add_executable(${name} ${ARGN})
   target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/tests)
+  # Para las pruebas que leen archivos del repositorio, como el modelo entrenado.
+  target_compile_definitions(${name} PRIVATE REPO_ROOT="${CMAKE_SOURCE_DIR}")
   configure_engine_target(${name})
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
@@ -93,15 +95,32 @@ mark_gpu_sources(
 add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
 configure_engine_target(tokenizer)
 
+add_library(engine STATIC
+  src/engine/weights.cpp
+  src/engine/cpu_kernels.cpp
+  src/engine/cpu_engine.cpp)
+configure_engine_target(engine)
+
 add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
 add_engine_test(bpe_test tests/bpe_test.cpp)
 target_link_libraries(bpe_test PRIVATE tokenizer)
+foreach(name weights_test cpu_kernels_test cpu_engine_test reference_test)
+  add_engine_test(${name} tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE engine)
+endforeach()
 
 add_executable(bpe tools/bpe.cpp)
 configure_engine_target(bpe)
 target_link_libraries(bpe PRIVATE tokenizer)
 add_test(NAME bpe_cli_test COMMAND sh ${CMAKE_SOURCE_DIR}/tests/bpe_cli_test.sh $<TARGET_FILE:bpe>)
+
+add_executable(generate tools/generate.cpp)
+configure_engine_target(generate)
+target_link_libraries(generate PRIVATE engine tokenizer)
+add_test(NAME generate_cli_test
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/generate_cli_test.sh
+    $<TARGET_FILE:generate> ${CMAKE_SOURCE_DIR}/models/tinystories)
 
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)

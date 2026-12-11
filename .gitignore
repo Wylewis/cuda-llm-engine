@@ -26,6 +26,8 @@ run[0-9]*/
 # que dar los mismos numeros, y con ellos en el repositorio el motor se prueba
 # sin PyTorch ni GPU.
 !models/*/weights.bin
+# Y los de los modelos minimos de las pruebas, de unos 100 KB cada uno.
+!tests/fixtures/*/weights.bin
 
 # Perfiladores
 *.nsys-rep
