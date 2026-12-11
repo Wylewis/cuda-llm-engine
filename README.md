@@ -11,8 +11,9 @@ el código de referencia en PyTorch están en el
 
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
-tokenizador en un hilo de CPU, el código de referencia del curso y los pasos que producen los
-tokens con que se entrena el modelo; cada parte del proyecto entra por su propio pull request.
+tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
+tokens de entrenamiento y el modelo entrenado con sus salidas de referencia; cada parte del
+proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -96,6 +97,42 @@ versionan: con el mismo corpus y los mismos merges salen idénticos, y su SHA-25
 El modelo en PyTorch, su entrenamiento y la exportación de los pesos son el código de referencia
 del curso, copiado sin modificaciones en [`third_party/reference/`](third_party/reference).
 `model.py` es la especificación: el motor tiene que dar las mismas salidas.
+
+## Modelo
+
+La configuración inicial del enunciado: `d_model` 256, 6 capas, 4 cabezas y contexto de 256
+tokens, 5,08 millones de parámetros. El modelo entrenado está en
+[`models/tinystories/`](models/tinystories):
+
+| Archivo | Qué es |
+|---|---|
+| `weights.bin` | Los pesos en FP32, 20,3 MB, en el formato que define `third_party/reference/model.py` |
+| `reference.json` | Cinco prompts de 1, 8, 32, 128 y 256 tokens, con los logits de su última posición y los tokens que el modelo genera a continuación. El motor se prueba contra este archivo |
+| `config.json` | La configuración del modelo y las opciones con que se entrenó |
+| `merges.txt` | Los merges del tokenizador |
+
+Se entrenó en la RTX 3060 Ti con 6000 pasos, el doble del presupuesto por defecto, en 6,9
+minutos. Su pérdida sobre el archivo de validación es de 1,84 nats por token. Con el doble de
+pasos el modelo empieza a memorizar el archivo de entrenamiento y la validación empeora; cómo se
+eligió está en la entrada 4 de la [bitácora](docs/bitacora.md).
+
+Lo que escribe a partir de `whole family.`, eligiendo siempre el token más probable:
+
+> One day, a little girl named Lily came to the family. She saw the family with pretty pictures.
+> She wanted to make them happy. She said, "Let's make a big picture with the family!"
+
+Para entrenarlo y exportarlo de nuevo, con `data/train.bin` y `data/val.bin` ya generados:
+
+```
+python3 third_party/reference/train.py --data data --out runs/mid_s1337 --vocab-size 1024 --steps 6000
+./tools/export_model.sh runs/mid_s1337 tinystories
+python3 tools/show_reference.py models/tinystories/reference.json models/tinystories/merges.txt
+```
+
+El último comando muestra como texto los prompts de referencia y lo que el modelo genera. Otro
+entrenamiento no tiene por qué dar los mismos pesos, y por eso los que se usan están en el
+repositorio. `./bench/training_bench.sh <maquina>` repite los seis entrenamientos de la
+comparación y `bench/plot_losses.py` dibuja la curva de pérdida de cada uno.
 
 ## Benchmarks
 

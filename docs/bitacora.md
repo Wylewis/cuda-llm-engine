@@ -466,3 +466,204 @@ Qué significa para el motor:
   diferencia entre tamaños solo se ve en la tabla.
 - El punto de comparación con `tokenizers` de Hugging Face.
 - Repetir en Colab.
+
+## 4. Qué aprende el modelo con el presupuesto de entrenamiento por defecto
+
+- **Fecha:** 2026-12-11 (lo que esperaba quedó escrito el 2026-12-10)
+- **Script:** `bench/training_bench.sh`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`results/rtx3060ti/training/`](../results/rtx3060ti/training): el resumen en
+  `summary.csv` y la curva de cada entrenamiento en su CSV
+- **Figuras:** [`long_s1337.png`](../results/rtx3060ti/training/long_s1337.png) y
+  [`mid_s1337.png`](../results/rtx3060ti/training/mid_s1337.png)
+- **Modelo:** [`models/tinystories/`](../models/tinystories)
+
+### Pregunta
+
+¿Hasta dónde llega el modelo con el presupuesto por defecto del entrenamiento de referencia, y
+cuánto tarda? ¿Entrenar más pasos lo mejora o solo memoriza el archivo de entrenamiento?
+
+De aquí sale el modelo que el motor va a ejecutar. El motor se prueba contra PyTorch con
+cualquier peso, pero la demo y las muestras de texto necesitan un modelo que escriba algo
+legible.
+
+### Qué esperaba
+
+Escrito antes de entrenar:
+
+- **Tiempo.** Un paso son 8192 tokens (32 secuencias de 256). Contando el forward y el backward
+  estimo 0,28 TFLOP por paso. Con matrices tan chicas la GPU no llega a su pico, así que espero
+  de 40 a 80 ms por paso: entre 100 000 y 200 000 tokens por segundo, y de 2 a 5 minutos para
+  los 3000 pasos.
+- **Pérdida.** Empieza en 6,93 nats por token, que es ln 1024: el modelo sin entrenar reparte la
+  probabilidad por igual. Con el presupuesto por defecto espero una pérdida de validación entre
+  1,8 y 2,3, y casi igual a la de entrenamiento (menos de 0,05 de diferencia), porque cada token
+  se ve solo unas 4 veces.
+- **Semillas.** Dos entrenamientos iguales con distinta semilla deberían terminar a menos de
+  0,02 uno del otro.
+- **Cuatro veces más pasos.** Espero que la validación baje entre 0,15 y 0,3 más, y que la de
+  entrenamiento se separe de ella entre 0,1 y 0,2: el modelo tiene 5,08 millones de parámetros y
+  vería 17 veces un archivo de 5,85 millones de tokens.
+- **FP16 con `--amp`.** Entre 1,2 y 1,8 veces más rápido en esta GPU, con la misma pérdida dentro
+  de la variación entre semillas.
+- **Muestras.** Con una pérdida cerca de 2 espero frases en inglés bien formadas y con el tono
+  de los cuentos, que pierden el hilo o se repiten al cabo de unas oraciones.
+
+### Qué se compara
+
+Seis entrenamientos de la configuración inicial del enunciado (`d_model` 256, 6 capas, 4
+cabezas, contexto 256, 5,08 millones de parámetros), todos con `third_party/reference/train.py`
+sobre los mismos `data/train.bin` y `data/val.bin`:
+
+| Variante | Pasos | Semilla | Precisión | Para qué |
+|---|---:|---:|---|---|
+| `base_s1337` | 3000 | 1337 | FP32 | El presupuesto por defecto |
+| `base_s1` | 3000 | 1 | FP32 | Cuánto cambia el resultado con la semilla |
+| `base_s2` | 3000 | 2 | FP32 | Ídem |
+| `mid_s1337` | 6000 | 1337 | FP32 | Agregado después: ver abajo |
+| `long_s1337` | 12 000 | 1337 | FP32 | Si entrenar más pasos ayuda |
+| `amp_s1337` | 3000 | 1337 | FP16 con `--amp` | Si la precisión mixta acelera sin cambiar la pérdida |
+
+Fijo en todas: lote de 32 secuencias, tasa de aprendizaje de 10⁻³ con calentamiento de 100
+pasos y caída en coseno hasta 10⁻⁴, AdamW con decaimiento 0,1.
+
+Regla para elegir el modelo, fijada antes de entrenar: el de menor pérdida sobre el archivo de
+validación entero; si la diferencia con el presupuesto por defecto es menor que la variación
+entre semillas, se queda el por defecto.
+
+`mid_s1337` no estaba en el plan. Lo agregué después de ver los otros cinco: en `long_s1337` la
+validación toca fondo cerca del paso 7000 y después empeora, así que el mejor presupuesto tenía
+que estar entre 3000 y 12 000 pasos.
+
+### Cómo se midió
+
+Los cinco entrenamientos del plan corrieron uno tras otro, con la GPU sin otra carga, dentro
+del contenedor de desarrollo; `mid_s1337` corrió un minuto después de que terminaran. Cada uno
+es una sola corrida: aquí no hay mediana de 10, y lo que varía entre corridas iguales es lo que
+muestran las tres semillas.
+
+- **Tiempo:** el que anota `train.py` al terminar. Incluye una evaluación cada 250 pasos y
+  guardar el checkpoint en cada una.
+- **Pérdida durante el entrenamiento:** la que anota `train.py` en cada evaluación. La de
+  entrenamiento es la media de los 250 pasos anteriores. La de validación sale de una muestra de
+  20 lotes, la misma en todas las evaluaciones de un entrenamiento pero distinta con cada
+  semilla.
+- **Pérdida final:** como esa muestra cambia con la semilla, `bench/training_summary.py` mide
+  el último checkpoint de cada entrenamiento sobre los dos archivos enteros, en ventanas de 256
+  tokens que no se solapan: 22 859 de entrenamiento y 2539 de validación. Siempre en FP32.
+  Repetida sobre los mismos checkpoints dio los mismos cuatro decimales.
+
+```
+./bench/training_bench.sh rtx3060ti
+./tools/export_model.sh runs/mid_s1337 tinystories
+./bench/figures.sh
+```
+
+### Resultado
+
+Pérdida en nats por token, sobre los archivos enteros:
+
+| Variante | Pasos | Tiempo | ms por paso | Tokens por segundo | Entrenamiento | Validación | Diferencia |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `base_s1337` | 3000 | 196,9 s | 65,6 | 124 815 | 1,759 | 1,942 | 0,183 |
+| `base_s1` | 3000 | 207,5 s | 69,2 | 118 439 | 1,760 | 1,948 | 0,188 |
+| `base_s2` | 3000 | 208,0 s | 69,3 | 118 154 | 1,756 | 1,940 | 0,184 |
+| `mid_s1337` | 6000 | 413,9 s | 69,0 | 118 753 | 1,478 | **1,843** | 0,365 |
+| `long_s1337` | 12 000 | 837,6 s | 69,8 | 117 364 | 1,223 | 1,902 | 0,679 |
+| `amp_s1337` | 3000 | 107,2 s | 35,7 | 229 254 | 1,759 | 1,942 | 0,183 |
+
+- **Semillas:** las tres validaciones del presupuesto por defecto caben en 0,009 (de 1,940 a
+  1,948).
+- **Más pasos:** con 6000 la validación baja 0,100 respecto del por defecto; con 12 000, solo
+  0,041, porque ya viene de vuelta.
+- **FP16:** 1,84 veces más rápido, con la validación a 0,0003 de la de FP32.
+
+En `long_s1337` la validación que anota `train.py` baja hasta 1,860 en el paso 6750 y desde ahí
+sube hasta 1,909 en el 12 000, mientras la de entrenamiento sigue bajando:
+
+![Pérdida de entrenamiento y de validación con 12 000 pasos: la de validación toca fondo cerca del paso 7000 y vuelve a subir](../results/rtx3060ti/training/long_s1337.png)
+
+El modelo elegido por la regla es `mid_s1337`: tiene la menor pérdida de validación, y su
+ventaja de 0,100 sobre el presupuesto por defecto es más de diez veces la variación entre
+semillas.
+
+![Pérdida de entrenamiento y de validación del modelo elegido, entrenado con 6000 pasos](../results/rtx3060ti/training/mid_s1337.png)
+
+| | `base_s1337` | `mid_s1337` |
+|---|---:|---:|
+| Pérdida de validación, nats por token | 1,942 | 1,843 |
+| Perplejidad | 6,98 | 6,31 |
+| Bits por byte de texto | 0,827 | 0,785 |
+
+Lo que genera `mid_s1337` a partir de tres prompts cortados del archivo de validación,
+eligiendo siempre el token más probable (`\0` es el byte de fin de texto):
+
+| Prompt | Lo que sigue |
+|---|---|
+| `whole family.\n` | `One day, a little girl named Lily came to the family. She saw the family with pretty pictures. She wanted to make them happy. She said, "Let's make a big picture with the family!" So, they made a big p` |
+| `cat, Fluffy, came into the kitchen. Fluffy was very curious and wanted to see what Nana was doing. F` | `luffy tried to open the cage and see what was inside.\nFluffy tried to open the cage and see what was inside. She opened the cage and found a big box. Fluffy opened the box and found a big ball` |
+| `[...] Today, Tim spun around near the desk. He felt very dizzy and bumped into the desk. The des` | `k was big and strong. Tim was happy that he could help his mom and dad. They knew that they would always be best friends.\0Once upon a time, there was a little girl named Lily. She loved to play with her toys and eat yummy food. One day, she found a big ` |
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Tiempo de 3000 pasos | 2 a 5 min | 3,3 a 3,5 min |
+| Tiempo por paso | 40 a 80 ms | 66 a 69 ms |
+| Tokens por segundo | 100 000 a 200 000 | 118 000 a 125 000 |
+| Validación con 3000 pasos | 1,8 a 2,3 | 1,94 |
+| Diferencia entre validación y entrenamiento con 3000 pasos | menos de 0,05 | 0,18 |
+| Variación entre semillas | menos de 0,02 | 0,009 |
+| Validación con 12 000 pasos frente a 3000 | 0,15 a 0,3 más baja | 0,04 más baja |
+| Diferencia entre validación y entrenamiento con 12 000 pasos | 0,1 a 0,2 | 0,68 |
+| FP16 frente a FP32 | 1,2 a 1,8 veces más rápido, misma pérdida | 1,84 veces, misma pérdida |
+
+Lo que acerté: el tiempo, la pérdida del presupuesto por defecto, la variación entre semillas y
+que FP16 no cambia el resultado.
+
+En lo que me equivoqué:
+
+- **El modelo memoriza mucho antes de lo que supuse.** Con el presupuesto por defecto ya hay
+  0,18 de diferencia entre validación y entrenamiento, y con 12 000 pasos, 0,68. Razoné que ver
+  cada token 4 veces era poco; no pesé que el modelo tiene casi un parámetro por token de
+  entrenamiento (5,08 millones frente a 5,85). Esa es mi explicación; no la verifiqué con un
+  corpus más grande.
+- **Entrenar cuatro veces más no es cuatro veces mejor, ni siquiera mejor que el doble.** Desde
+  el paso 7000 la validación empeora: lo que el modelo aprende de ahí en adelante es el archivo
+  de entrenamiento, no el idioma.
+
+Qué significa para el proyecto:
+
+- **El modelo que ejecuta el motor es `mid_s1337`,** 6000 pasos y 6,9 minutos de
+  entrenamiento. Sus pesos y sus salidas de referencia están en `models/tinystories/`.
+- **El corpus es chico para este modelo.** El límite no está en los pasos sino en los 22 MB de
+  texto: con el mismo modelo, bajar más la validación pide más cuentos, no más entrenamiento.
+  Es lo que sugieren las curvas; no lo probé con más texto.
+- **El byte de fin de texto funciona.** En la tercera muestra el modelo cierra el cuento, emite
+  el byte 0 y empieza otro con "Once upon a time". El servidor puede usar ese byte para saber
+  que una respuesta terminó.
+- **Las muestras se leen como los cuentos del corpus,** con frases bien formadas, y se repiten
+  o pierden el hilo, como esperaba. Elegir siempre el token más probable favorece la repetición
+  (segunda muestra); con temperatura y top-p debería bajar, y se verá cuando exista el sampling.
+- **`--amp` conviene para experimentar:** la mitad del tiempo y la misma pérdida. El modelo
+  elegido quedó entrenado en FP32, como los demás de la comparación.
+
+Límites de esta medición:
+
+- Cada entrenamiento es una sola corrida. El primero fue 5 % más rápido que los otros de FP32;
+  la GPU empezó a 38 °C y terminó a 87 °C, pero no comprobé que esa sea la causa.
+- El modelo se eligió con el mismo archivo con que se mide su validación, así que 1,843 es algo
+  optimista. No hay un tercer archivo apartado para confirmarlo.
+- `train.py` guarda solo el último checkpoint: del mejor punto de `long_s1337`, cerca del paso
+  6750, no quedó el modelo.
+- `mid_s1337` salió de mirar los otros resultados y no de una búsqueda. En su último tramo la
+  validación todavía bajaba 0,003 cada 500 pasos, así que un presupuesto entre 6000 y 8000
+  pasos podría dar algo mejor. No lo probé: la ganancia esperable es menor que 0,02.
+
+### Siguiente
+
+- El motor en un hilo de CPU, que tiene que reproducir `models/tinystories/reference.json`: los
+  logits de la última posición y los tokens generados.
+- Muestras con temperatura y top-p, cuando exista el sampling.
+- Repetir el entrenamiento en Colab, con `--amp`, para comparar el tiempo con la T4.
+- El punto de comparación con `tokenizers` de Hugging Face, todavía pendiente.
