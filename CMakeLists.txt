@@ -127,6 +127,10 @@ add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
+foreach(name prefill_bench decode_bench kernels_bench decode_layers_bench)
+  add_engine_bench(${name} bench/${name}.cpp)
+  target_link_libraries(${name} PRIVATE engine)
+endforeach()
 
 # Las pruebas en Python corren con el python3 que este en el PATH. Si no hay
 # ninguno, no se registran y el resto se construye igual.

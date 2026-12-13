@@ -41,6 +41,7 @@ SERIES_COLORS = (
 # marcador y el rotulo al final de la linea identifican la serie sin el color.
 SERIES_MARKERS = ("o", "s", "^", "D", "v", "p", "<", ">")
 MAX_DIRECT_LABELS = 4
+MAX_LEGEND_COLUMNS = 4
 
 # Medidas de la figura, en pulgadas. El texto se ubica en pulgadas para que no
 # se mueva al cambiar el alto de la figura.
@@ -335,6 +336,15 @@ def environment_lines(environment):
     return [" · ".join(hardware), " · ".join(software)]
 
 
+def legend_columns(names):
+    """En cuantas columnas entra la leyenda sin salirse de la figura."""
+    # Lo que ocupa una entrada, en pulgadas: el trazo, el nombre mas largo y la
+    # separacion con la entrada siguiente.
+    entry = 0.55 + 0.068 * max(len(name) for name in names)
+    usable = FIGURE_WIDTH - 2 * FIGURE_EDGE
+    return max(1, min(MAX_LEGEND_COLUMNS, int(usable / entry)))
+
+
 def power_of_two_ticks(values, limit=8):
     """Marcas en potencias de dos que empiezan en el primer dato."""
     low = round(math.log2(min(values)))
@@ -492,7 +502,8 @@ def draw(table, view, out_path, title=None, x_label=None, baseline=None):
         }
     title_lines = textwrap.wrap(title or table.benchmark, TITLE_WIDTH)
     footer_lines = [method] + environment_lines(table.environment)
-    legend_rows = math.ceil(len(table.series) / 4) if len(table.series) > 1 else 0
+    columns = legend_columns([entry.name for entry in table.series])
+    legend_rows = math.ceil(len(table.series) / columns) if len(table.series) > 1 else 0
 
     left = 0.85
     right = FIGURE_EDGE
@@ -586,7 +597,7 @@ def draw(table, view, out_path, title=None, x_label=None, baseline=None):
                 *ax.get_legend_handles_labels(),
                 loc="upper left",
                 bbox_to_anchor=(edge, 1 - (FIGURE_EDGE + title_height + 0.06) / height),
-                ncol=4,
+                ncol=columns,
                 borderpad=0,
                 borderaxespad=0,
                 handlelength=2.2,

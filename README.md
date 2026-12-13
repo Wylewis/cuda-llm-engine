@@ -13,8 +13,8 @@ En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la es
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
 tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor en un hilo
-de CPU, que ya reproduce a PyTorch y escribe texto; cada parte del proyecto entra por su propio
-pull request.
+de CPU, que ya reproduce a PyTorch, escribe texto y tiene medidos sus tiempos; cada parte del
+proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -177,12 +177,23 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `launch_overhead_bench` | Cuánto cuesta lanzar un kernel y copiar sus datos, frente al trabajo que hace |
 | `bpe_train_bench` | Cuánto tarda aprender los merges del corpus |
 | `bpe_encode_bench` | A qué velocidad se codifica y se decodifica un texto, según su tamaño |
+| `prefill_bench` | Cuánto tarda el prefill, el tiempo hasta el primer token, según el largo del prompt |
+| `decode_bench` | Cuánto cuesta generar un token según el contexto, con y sin KV cache y con ventana |
+| `kernels_bench` | Cuánto tarda cada operación del motor y qué parte del prefill y del decode se lleva |
+| `decode_layers_bench` | Si el costo por capa de un paso de decode cambia cuando los pesos no entran en la caché |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
 ./build/bpe_train_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_train.csv
 ./build/bpe_encode_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_encode.csv
+./build/prefill_bench --csv results/<maquina>/prefill.csv
+./build/decode_bench --csv results/<maquina>/decode.csv
+./build/kernels_bench --csv results/<maquina>/kernels.csv
+./build/decode_layers_bench --csv results/<maquina>/decode_layers.csv
 ```
+
+Los cuatro del motor se corren desde la raíz del repositorio, porque leen el modelo de
+`models/tinystories`.
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
 cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
@@ -212,6 +223,13 @@ medición, tomado del CSV. Necesita `matplotlib`, que ya está en la imagen de d
 La primera medición, sobre una operación tan barata como `out[i] = scale * x[i] + y[i]`: lanzar
 un kernel cuesta unos 8,5 µs aunque no haga nada, y con las copias de ida y vuelta la GPU no le
 gana a un hilo de CPU en ningún tamaño.
+
+![Tiempo de generar un token según el contexto, con y sin KV cache, en un hilo de CPU](results/rtx3060ti/decode.png)
+
+El motor en un hilo de CPU, con el modelo entrenado: genera un token cada 3,5 a 3,9 ms. Con 255
+tokens en el contexto, el KV cache lo hace 228 veces más rápido que recalcular la secuencia. Un
+prompt de 256 tokens tarda 0,92 s en dar su primer token. Más del 92 % del tiempo se va en los
+productos contra las matrices de pesos.
 
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.
