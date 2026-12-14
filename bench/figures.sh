@@ -79,3 +79,39 @@ for csv in results/*/decode_layers.csv; do
     --title "Tiempo por capa de un paso de decode según la cantidad de capas del modelo, en un hilo de CPU" \
     --xlabel "capas del modelo"
 done
+
+for csv in results/*/linear.csv; do
+  [ -e "$csv" ] || continue
+  fc1="reference shape=fc1,unrolled shape=fc1,axpy shape=fc1,axpy_blocked shape=fc1"
+  plot "$csv" --x rows --series "$fc1" \
+    --title "Tiempo de una capa lineal de 256 a 1024 según cómo se escriba el producto, en un hilo de CPU" \
+    --xlabel "filas, una por posición de la secuencia"
+  plot "$csv" --x rows --view speedup --baseline "reference shape=fc1" \
+    --series "unrolled shape=fc1,axpy shape=fc1,axpy_blocked shape=fc1" \
+    --title "Cuántas veces más rápida que la forma directa es cada forma de la capa lineal de 256 a 1024" \
+    --xlabel "filas, una por posición de la secuencia"
+done
+
+for csv in results/*/prefill_opt.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" \
+    --title "Tiempo del prefill con las capas lineales directas y con las rápidas, en un hilo de CPU" \
+    --xlabel "tokens del prompt"
+  plot "$csv" --view speedup --baseline cpu_seq \
+    --title "Cuántas veces más rápido es el prefill con las capas lineales rápidas" \
+    --xlabel "tokens del prompt"
+done
+
+for csv in results/*/decode_opt.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --series cpu_seq,cpu_opt,cpu_opt_window64 \
+    --title "Tiempo de un paso de decode con KV cache, con las capas lineales directas y con las rápidas" \
+    --xlabel "tokens que ya hay en el contexto"
+done
+
+for csv in results/*/decode_layers_opt.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --series cpu_seq_per_layer,cpu_opt_per_layer \
+    --title "Tiempo por capa de un paso de decode según la cantidad de capas, con las capas lineales directas y con las rápidas" \
+    --xlabel "capas del modelo"
+done

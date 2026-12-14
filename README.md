@@ -13,8 +13,9 @@ En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la es
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
 tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor en un hilo
-de CPU, que ya reproduce a PyTorch, escribe texto y tiene medidos sus tiempos; cada parte del
-proyecto entra por su propio pull request.
+de CPU, que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos y una forma rápida
+de las capas lineales que da los mismos bits; cada parte del proyecto entra por su propio pull
+request.
 
 ## Qué construye
 
@@ -45,6 +46,12 @@ Con una GPU NVIDIA, `cmake -DUSE_CUDA=ON ..` compila esos archivos con `nvcc`.
 `./run_all_tests.sh` hace las dos cosas: construye y prueba la emulación y, si encuentra `nvcc`,
 también la versión con CUDA. Las opciones `-DENABLE_TSAN=ON` y `-DENABLE_ASAN=ON` instrumentan la
 emulación con ThreadSanitizer o AddressSanitizer.
+
+Las opciones del compilador son fijas y las mismas en todas las mediciones: `-O3`, sin
+`-march=native`, y dos que salieron de medir. `-ffp-contract=off` hace que dos formas de la
+misma cuenta den los mismos bits en cualquier compilador. `-falign-loops=64` evita que un
+kernel mida distinto según en qué lugar del ejecutable quedó. El porqué de cada una está en la
+entrada 9 de la [bitácora](docs/bitacora.md).
 
 ## Tokenizador
 
@@ -168,6 +175,12 @@ como la ventana deslizante. La prueba exige menos de 10⁻⁴ de error absoluto 
 diez veces menos que lo que propone el enunciado; el detalle está en la entrada 5 de la
 [bitácora](docs/bitacora.md).
 
+Las capas lineales, donde se va casi todo el tiempo, están escritas de dos formas. La directa
+calcula cada salida como un producto escalar y es la referencia. La rápida recorre la matriz
+traspuesta de a una entrada sobre todas las salidas, y de a cuatro filas por pasada; hace las
+mismas sumas en el mismo orden, así que da los mismos logits bit a bit, y una prueba lo exige.
+`generate` usa la rápida.
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -181,6 +194,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `decode_bench` | Cuánto cuesta generar un token según el contexto, con y sin KV cache y con ventana |
 | `kernels_bench` | Cuánto tarda cada operación del motor y qué parte del prefill y del decode se lleva |
 | `decode_layers_bench` | Si el costo por capa de un paso de decode cambia cuando los pesos no entran en la caché |
+| `linear_bench` | Cuánto tarda una capa lineal según cómo se escriba el producto: la forma directa y tres pasos de optimización |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -190,10 +204,14 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/decode_bench --csv results/<maquina>/decode.csv
 ./build/kernels_bench --csv results/<maquina>/kernels.csv
 ./build/decode_layers_bench --csv results/<maquina>/decode_layers.csv
+./build/linear_bench --csv results/<maquina>/linear.csv
 ```
 
-Los cuatro del motor se corren desde la raíz del repositorio, porque leen el modelo de
-`models/tinystories`.
+Los cinco del motor se corren desde la raíz del repositorio, porque leen el modelo de
+`models/tinystories`. Los de prefill, decode y operaciones miden el motor de dos maneras:
+`cpu_seq`, con las capas lineales en su forma directa, y `cpu_opt`, con la forma rápida. En
+`results/`, los archivos de esos benchmarks que terminan en `_opt` traen las dos series; los
+que no, son de antes de que existiera la forma rápida.
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
 cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
@@ -230,6 +248,13 @@ El motor en un hilo de CPU, con el modelo entrenado: genera un token cada 3,5 a 
 tokens en el contexto, el KV cache lo hace 228 veces más rápido que recalcular la secuencia. Un
 prompt de 256 tokens tarda 0,92 s en dar su primer token. Más del 92 % del tiempo se va en los
 productos contra las matrices de pesos.
+
+![Tiempo de un paso de decode con KV cache, con las capas lineales directas y con las rápidas](results/rtx3060ti/decode_opt.png)
+
+Con la forma rápida de las capas lineales, en el mismo hilo y con las mismas instrucciones: la
+capa sola corre 8 veces más rápido, de 3,1 a 25 GFLOP/s; un token sale cada 1,3 a 1,7 ms y el
+prompt de 256 tokens da su primer token en 0,19 s. El motor gana menos que la capa porque más
+de la mitad de cada paso de decode ya es traer los 20 MB de pesos desde la memoria.
 
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.

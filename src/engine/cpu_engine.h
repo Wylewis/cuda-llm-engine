@@ -26,10 +26,20 @@ struct Cache {
   int pos = 0;
 };
 
+// Con que operacion hace el motor sus capas lineales. Las dos dan exactamente
+// los mismos resultados.
+enum class LinearKernel {
+  // cpu::linear, la forma directa: es la referencia.
+  Reference,
+  // cpu::linear_axpy_blocked, la mas rapida en un hilo. Guarda ademas una
+  // copia traspuesta de cada matriz.
+  Fast,
+};
+
 class CpuEngine {
  public:
   // No copia los pesos: `weights` tiene que vivir mas que el motor.
-  explicit CpuEngine(const Weights& weights);
+  explicit CpuEngine(const Weights& weights, LinearKernel linear = LinearKernel::Reference);
 
   const Config& config() const {
     return weights_.config();
@@ -58,9 +68,31 @@ class CpuEngine {
   std::vector<Token> generate_greedy(const Token* tokens, int count, int max_new) const;
 
  private:
+  // Las matrices de una capa, traspuestas, para LinearKernel::Fast.
+  struct Transposed {
+    std::vector<float> qkv;
+    std::vector<float> proj;
+    std::vector<float> fc1;
+    std::vector<float> fc2;
+  };
+
   std::vector<float> run(const Token* tokens, int count, Cache& cache, bool all_logits) const;
 
+  // y = x W^T + bias con la operacion elegida. `weight` es la matriz como
+  // esta en los pesos y `transposed`, su copia traspuesta.
+  void linear(const float* x,
+              const float* weight,
+              const std::vector<float>& transposed,
+              const float* bias,
+              float* y,
+              int rows,
+              int in,
+              int out) const;
+
   const Weights& weights_;
+  LinearKernel linear_;
+  std::vector<Transposed> transposed_;
+  std::vector<float> tok_emb_transposed_;
 };
 
 }

@@ -15,6 +15,7 @@
 namespace {
 
 struct Row {
+  std::string variant;
   int context;
   double cache_us;
   double no_cache_us;
@@ -31,8 +32,7 @@ int main(int argc, char** argv) {
   const engine::Config& config = weights.config();
   const int window = options.quick ? 8 : 64;
   const engine::Weights windowed_weights = weights.with_window(window);
-  const engine::CpuEngine engine(weights);
-  const engine::CpuEngine windowed_engine(windowed_weights);
+  const engine::CpuEngine reference(weights);
 
   // El ultimo contexto deja lugar para un token mas, el que se genera.
   std::vector<int> contexts;
@@ -44,7 +44,6 @@ int main(int argc, char** argv) {
   contexts.push_back(config.context - 1);
   const std::vector<engine::Token> tokens =
       bench::sample_tokens(config.context, config.vocab_size, 7);
-  const std::string window_variant = "cpu_seq_window" + std::to_string(window);
 
   bench::Report report("decode",
                        "cuanto cuesta generar un token segun el contexto, con y sin KV cache",
@@ -53,54 +52,72 @@ int main(int argc, char** argv) {
   bench::describe_model(config);
 
   std::vector<Row> rows;
-  engine::Cache scratch = engine.new_cache();
   for (const int context : contexts) {
     const std::string params = "context=" + std::to_string(context);
+    // Los logits de recalcular la secuencia con la version de referencia: lo
+    // que tiene que dar cada version, con cache y sin el.
+    const std::vector<float> full = reference.forward(tokens.data(), context + 1);
+    const std::vector<float> expected(full.end() - config.vocab_size, full.end());
 
-    bench::DecodeStep step(engine, tokens, context);
-    std::vector<float> logits;
-    const bench::Stats cached = bench::measure_cpu(options, [&] {
-      logits = step.run();
-    });
+    for (const bench::EngineKind& kind : bench::ENGINE_KINDS) {
+      const std::string variant = kind.variant;
+      const engine::CpuEngine engine(weights, kind.linear);
+      const engine::CpuEngine windowed_engine(windowed_weights, kind.linear);
 
-    std::vector<float> recomputed;
-    const bench::Stats uncached = bench::measure_cpu(options, [&] {
-      bench::reset(scratch);
-      recomputed = engine.prefill(tokens.data(), context + 1, scratch);
-    });
+      bench::DecodeStep step(engine, tokens, context);
+      std::vector<float> logits;
+      const bench::Stats cached = bench::measure_cpu(options, [&] {
+        logits = step.run();
+      });
 
-    bench::DecodeStep windowed_step(windowed_engine, tokens, context);
-    std::vector<float> windowed_logits;
-    const bench::Stats windowed = bench::measure_cpu(options, [&] {
-      windowed_logits = windowed_step.run();
-    });
+      engine::Cache scratch = engine.new_cache();
+      std::vector<float> recomputed;
+      const bench::Stats uncached = bench::measure_cpu(options, [&] {
+        bench::reset(scratch);
+        recomputed = engine.prefill(tokens.data(), context + 1, scratch);
+      });
 
-    // En la misma corrida: con y sin cache salen los mismos logits, y la
-    // ventana no cambia nada mientras el contexto entra en ella.
-    if (logits != recomputed) {
-      std::fprintf(
-          stderr, "%s: el decode con cache no da los logits de recalcular\n", params.c_str());
-      return 1;
+      bench::DecodeStep windowed_step(windowed_engine, tokens, context);
+      std::vector<float> windowed_logits;
+      const bench::Stats windowed = bench::measure_cpu(options, [&] {
+        windowed_logits = windowed_step.run();
+      });
+
+      // En la misma corrida: con y sin cache salen los logits de la
+      // referencia, y la ventana no cambia nada mientras el contexto entra en
+      // ella.
+      if (logits != expected || recomputed != expected) {
+        std::fprintf(stderr,
+                     "%s %s: los logits no son los de recalcular con la referencia\n",
+                     kind.variant,
+                     params.c_str());
+        return 1;
+      }
+      if (context < window && windowed_logits != expected) {
+        std::fprintf(stderr,
+                     "%s %s: la ventana cambio los logits antes de recortar\n",
+                     kind.variant,
+                     params.c_str());
+        return 1;
+      }
+
+      report.add(variant, params, cached);
+      report.add(variant + "_no_cache", params, uncached);
+      report.add(variant + "_window" + std::to_string(window), params, windowed);
+      rows.push_back({variant, context, cached.median_us, uncached.median_us, windowed.median_us});
     }
-    if (context < window && windowed_logits != logits) {
-      std::fprintf(stderr, "%s: la ventana cambio los logits antes de recortar\n", params.c_str());
-      return 1;
-    }
-
-    report.add("cpu_seq", params, cached);
-    report.add("cpu_seq_no_cache", params, uncached);
-    report.add(window_variant, params, windowed);
-    rows.push_back({context, cached.median_us, uncached.median_us, windowed.median_us});
   }
 
-  std::printf("\nmedianas, en ms por token generado\n%10s %12s %12s %18s %14s\n",
+  std::printf("\nmedianas, en ms por token generado\n%-10s %10s %12s %12s %18s %14s\n",
+              "version",
               "contexto",
               "con cache",
               "sin cache",
               "veces mas rapido",
               "con ventana");
   for (const Row& row : rows) {
-    std::printf("%10d %12.3f %12.3f %18.1f %14.3f\n",
+    std::printf("%-10s %10d %12.3f %12.3f %18.1f %14.3f\n",
+                row.variant.c_str(),
                 row.context,
                 row.cache_us / 1e3,
                 row.no_cache_us / 1e3,

@@ -49,9 +49,19 @@ endfunction()
 function(configure_engine_target target)
   target_include_directories(${target} SYSTEM PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cuda_compat)
   target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR})
+  # -ffp-contract=off: cada multiplicacion y cada suma redondean por separado,
+  # como estan escritas. Si no, el compilador las funde en una sola instruccion
+  # en unos lazos y en otros no, y dos formas de la misma cuenta dejan de dar el
+  # mismo resultado bit a bit segun el compilador y el procesador.
+  # -falign-loops=64: cada lazo empieza en un multiplo de 64 bytes. Si no, donde
+  # queda un lazo depende de cuanto codigo se enlazo antes, y el mismo kernel
+  # midio entre 21 y 57 % mas lento en un ejecutable que en otro
+  # (docs/bitacora.md, entrada 9).
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-Wall>
-    $<$<COMPILE_LANGUAGE:CXX>:-Wextra>)
+    $<$<COMPILE_LANGUAGE:CXX>:-Wextra>
+    $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>
+    $<$<COMPILE_LANGUAGE:CXX>:-falign-loops=64>)
   target_link_libraries(${target} PRIVATE Threads::Threads)
   if(USE_CUDA)
     target_link_libraries(${target} PRIVATE CUDA::cudart)
@@ -127,7 +137,7 @@ add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
-foreach(name prefill_bench decode_bench kernels_bench decode_layers_bench)
+foreach(name prefill_bench decode_bench kernels_bench decode_layers_bench linear_bench)
   add_engine_bench(${name} bench/${name}.cpp)
   target_link_libraries(${name} PRIVATE engine)
 endforeach()

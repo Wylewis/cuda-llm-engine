@@ -31,6 +31,31 @@ void layer_norm(
 void linear(
     const float* x, const float* weight, const float* bias, float* y, int rows, int in, int out);
 
+// Tres formas mas rapidas de hacer lo mismo que `linear`. Quedan las tres
+// porque son los pasos de una optimizacion que se mide uno por uno, en
+// bench/linear_bench.cpp. El motor usa la ultima.
+
+// El producto escalar de cada salida, repartido en 8 acumuladores para que una
+// suma no tenga que esperar a la anterior. Suma en otro orden que `linear`, asi
+// que el resultado difiere en los ultimos digitos.
+void linear_unrolled(
+    const float* x, const float* weight, const float* bias, float* y, int rows, int in, int out);
+
+// Deja en `transposed`, de [cols x rows], la traspuesta de `matrix`, de [rows x cols].
+void transpose(const float* matrix, float* transposed, int rows, int cols);
+
+// Toma una entrada por vez y la suma, multiplicada por su columna de pesos, a
+// todas las salidas. `weight_t` es la traspuesta de la matriz de `linear`, de
+// [in x out]. Cada salida recibe las mismas sumas y en el mismo orden que en
+// `linear`: el resultado es identico.
+void linear_axpy(
+    const float* x, const float* weight_t, const float* bias, float* y, int rows, int in, int out);
+
+// Lo mismo de a 4 filas por pasada sobre los pesos, para que cada peso que se
+// lee se use 4 veces. Tambien da el resultado identico al de `linear`.
+void linear_axpy_blocked(
+    const float* x, const float* weight_t, const float* bias, float* y, int rows, int in, int out);
+
 // GELU exacta, 0.5 x (1 + erf(x / sqrt(2))), en el lugar.
 void gelu(float* x, std::size_t count);
 

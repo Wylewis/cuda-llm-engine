@@ -7,7 +7,43 @@
 
 namespace engine {
 
-CpuEngine::CpuEngine(const Weights& weights) : weights_(weights) {
+CpuEngine::CpuEngine(const Weights& weights, LinearKernel linear)
+    : weights_(weights), linear_(linear) {
+  const Config& config = weights_.config();
+  transposed_.resize(static_cast<std::size_t>(config.n_layers));
+  if (linear_ != LinearKernel::Fast) {
+    return;
+  }
+  const int d = config.d_model;
+  const auto transposed = [](const float* matrix, int rows, int cols) {
+    std::vector<float> result(static_cast<std::size_t>(rows) * cols);
+    cpu::transpose(matrix, result.data(), rows, cols);
+    return result;
+  };
+  for (int index = 0; index < config.n_layers; ++index) {
+    const LayerWeights& layer = weights_.layer(index);
+    Transposed& copy = transposed_[static_cast<std::size_t>(index)];
+    copy.qkv = transposed(layer.qkv_weight, 3 * d, d);
+    copy.proj = transposed(layer.proj_weight, d, d);
+    copy.fc1 = transposed(layer.fc1_weight, 4 * d, d);
+    copy.fc2 = transposed(layer.fc2_weight, d, 4 * d);
+  }
+  tok_emb_transposed_ = transposed(weights_.tok_emb(), config.vocab_size, d);
+}
+
+void CpuEngine::linear(const float* x,
+                       const float* weight,
+                       const std::vector<float>& transposed,
+                       const float* bias,
+                       float* y,
+                       int rows,
+                       int in,
+                       int out) const {
+  if (linear_ == LinearKernel::Fast) {
+    cpu::linear_axpy_blocked(x, transposed.data(), bias, y, rows, in, out);
+  } else {
+    cpu::linear(x, weight, bias, y, rows, in, out);
+  }
 }
 
 Cache CpuEngine::new_cache() const {
@@ -88,6 +124,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
   for (int index = 0; index < config.n_layers; ++index) {
     const LayerWeights& layer = weights_.layer(index);
     const std::size_t slot = static_cast<std::size_t>(index);
+    const Transposed& transposed = transposed_[slot];
     float* keys = cache.keys[slot].data();
     float* values = cache.values[slot].data();
     float* history = cache.conv_history[slot].data();
@@ -105,7 +142,14 @@ std::vector<float> CpuEngine::run(const Token* tokens,
     cpu::add(x.data(), branch.data(), cells);
 
     cpu::layer_norm(x.data(), layer.ln2_weight, layer.ln2_bias, normed.data(), count, d);
-    cpu::linear(normed.data(), layer.qkv_weight, layer.qkv_bias, qkv.data(), count, d, 3 * d);
+    linear(normed.data(),
+           layer.qkv_weight,
+           transposed.qkv,
+           layer.qkv_bias,
+           qkv.data(),
+           count,
+           d,
+           3 * d);
     cpu::store_keys_values(qkv.data(),
                            keys,
                            values,
@@ -125,13 +169,34 @@ std::vector<float> CpuEngine::run(const Token* tokens,
                    config.head_dim(),
                    config.context,
                    config.window);
-    cpu::linear(mixed.data(), layer.proj_weight, layer.proj_bias, branch.data(), count, d, d);
+    linear(mixed.data(),
+           layer.proj_weight,
+           transposed.proj,
+           layer.proj_bias,
+           branch.data(),
+           count,
+           d,
+           d);
     cpu::add(x.data(), branch.data(), cells);
 
     cpu::layer_norm(x.data(), layer.ln3_weight, layer.ln3_bias, normed.data(), count, d);
-    cpu::linear(normed.data(), layer.fc1_weight, layer.fc1_bias, hidden.data(), count, d, 4 * d);
+    linear(normed.data(),
+           layer.fc1_weight,
+           transposed.fc1,
+           layer.fc1_bias,
+           hidden.data(),
+           count,
+           d,
+           4 * d);
     cpu::gelu(hidden.data(), 4 * cells);
-    cpu::linear(hidden.data(), layer.fc2_weight, layer.fc2_bias, branch.data(), count, 4 * d, d);
+    linear(hidden.data(),
+           layer.fc2_weight,
+           transposed.fc2,
+           layer.fc2_bias,
+           branch.data(),
+           count,
+           4 * d,
+           d);
     cpu::add(x.data(), branch.data(), cells);
   }
   cache.pos = first_pos + count;
@@ -142,8 +207,14 @@ std::vector<float> CpuEngine::run(const Token* tokens,
   const float* last = x.data() + static_cast<std::size_t>(count - rows) * d;
   cpu::layer_norm(last, weights_.ln_f_weight(), weights_.ln_f_bias(), normed.data(), rows, d);
   std::vector<float> logits(static_cast<std::size_t>(rows) * config.vocab_size);
-  cpu::linear(
-      normed.data(), weights_.tok_emb(), nullptr, logits.data(), rows, d, config.vocab_size);
+  linear(normed.data(),
+         weights_.tok_emb(),
+         tok_emb_transposed_,
+         nullptr,
+         logits.data(),
+         rows,
+         d,
+         config.vocab_size);
   return logits;
 }
 
