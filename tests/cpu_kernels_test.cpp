@@ -135,6 +135,52 @@ void test_linear_variants() {
   }
 }
 
+void test_linear_slice() {
+  // Una capa armada con franjas de salidas da lo mismo que la capa entera, y
+  // cada franja escribe solo sus salidas.
+  std::uint32_t seed = 200;
+  for (const int in : {3, 8}) {
+    for (const int out : {1, 5, 17, 40}) {
+      for (const int rows : {1, 3, 4, 9}) {
+        const std::vector<float> x = pseudo_random(static_cast<std::size_t>(rows * in), ++seed);
+        const std::vector<float> weight = pseudo_random(static_cast<std::size_t>(out * in), ++seed);
+        const std::vector<float> bias = pseudo_random(static_cast<std::size_t>(out), ++seed);
+        std::vector<float> weight_t(weight.size());
+        cpu::transpose(weight.data(), weight_t.data(), out, in);
+
+        for (const float* b : {bias.data(), static_cast<const float*>(nullptr)}) {
+          const std::size_t size = static_cast<std::size_t>(rows * out);
+          std::vector<float> expected(size);
+          cpu::linear(x.data(), weight.data(), b, expected.data(), rows, in, out);
+
+          const int cuts[] = {0, out / 3, out / 3, (2 * out + 2) / 3, out};
+          std::vector<float> y(size, 99.f);
+          for (int c = 0; c + 1 < 5; ++c) {
+            cpu::linear_axpy_blocked_slice(
+                x.data(), weight_t.data(), b, y.data(), rows, in, out, cuts[c], cuts[c + 1]);
+          }
+          EXPECT_TRUE(y == expected);
+
+          std::vector<float> one(size, 99.f);
+          const int begin = out / 2;
+          const int end = out - out / 4;
+          cpu::linear_axpy_blocked_slice(
+              x.data(), weight_t.data(), b, one.data(), rows, in, out, begin, end);
+          bool only_its_outputs = true;
+          for (int r = 0; r < rows; ++r) {
+            for (int o = 0; o < out; ++o) {
+              const std::size_t at = static_cast<std::size_t>(r * out + o);
+              const float wanted = o >= begin && o < end ? expected[at] : 99.f;
+              only_its_outputs = only_its_outputs && one[at] == wanted;
+            }
+          }
+          EXPECT_TRUE(only_its_outputs);
+        }
+      }
+    }
+  }
+}
+
 void test_gelu() {
   std::vector<float> x = {0, 1, -1, 3, -3, 0.5f, -10};
   std::vector<float> expected;
@@ -475,6 +521,77 @@ void test_attention_with_large_scores() {
   EXPECT_TRUE(close(out, {1, 2}));
 }
 
+void test_attention_pairs() {
+  // La atencion armada de a pares intercalados da lo mismo que la entera, y
+  // cada llamada escribe solo sus pares.
+  struct Case {
+    int rows;
+    int first_pos;
+    int n_heads;
+    int head_dim;
+    int window;
+  };
+
+  const Case cases[] = {{1, 0, 1, 4, 0}, {1, 6, 4, 8, 0}, {7, 0, 2, 4, 0}, {6, 3, 3, 5, 4}};
+  std::uint32_t seed = 400;
+  for (const Case& c : cases) {
+    const int d_model = c.n_heads * c.head_dim;
+    const int capacity = c.first_pos + c.rows;
+    const std::size_t cache = static_cast<std::size_t>(capacity) * d_model;
+    const std::vector<float> queries =
+        pseudo_random(static_cast<std::size_t>(c.rows) * 3 * d_model, ++seed);
+    const std::vector<float> keys = pseudo_random(cache, ++seed);
+    const std::vector<float> values = pseudo_random(cache, ++seed);
+    const auto pairs = [&](std::vector<float>& out, int first, int step) {
+      cpu::attention_pairs(queries.data(),
+                           3 * d_model,
+                           keys.data(),
+                           values.data(),
+                           out.data(),
+                           c.rows,
+                           c.first_pos,
+                           c.n_heads,
+                           c.head_dim,
+                           capacity,
+                           c.window,
+                           first,
+                           step);
+    };
+    std::vector<float> expected(static_cast<std::size_t>(c.rows) * d_model);
+    cpu::attention(queries.data(),
+                   3 * d_model,
+                   keys.data(),
+                   values.data(),
+                   expected.data(),
+                   c.rows,
+                   c.first_pos,
+                   c.n_heads,
+                   c.head_dim,
+                   capacity,
+                   c.window);
+
+    for (const int step : {1, 2, 3, 5}) {
+      std::vector<float> out(expected.size(), 99.f);
+      for (int first = 0; first < step; ++first) {
+        pairs(out, first, step);
+      }
+      EXPECT_TRUE(out == expected);
+    }
+
+    std::vector<float> some(expected.size(), 99.f);
+    pairs(some, 1, 3);
+    bool only_its_pairs = true;
+    for (int pair = 0; pair < c.rows * c.n_heads; ++pair) {
+      for (int j = 0; j < c.head_dim; ++j) {
+        const std::size_t at = static_cast<std::size_t>(pair * c.head_dim + j);
+        const float wanted = pair % 3 == 1 ? expected[at] : 99.f;
+        only_its_pairs = only_its_pairs && some[at] == wanted;
+      }
+    }
+    EXPECT_TRUE(only_its_pairs);
+  }
+}
+
 void test_argmax() {
   const std::vector<float> values = {-1, 3, 2, 3, 0};
   EXPECT_TRUE(cpu::argmax(values.data(), 5) == 1);
@@ -492,6 +609,7 @@ int main() {
   test_linear();
   test_transpose();
   test_linear_variants();
+  test_linear_slice();
   test_gelu();
   test_add();
   test_causal_conv();
@@ -500,6 +618,7 @@ int main() {
   test_attention_matches_definition();
   test_attention_simple_cases();
   test_attention_with_large_scores();
+  test_attention_pairs();
   test_argmax();
   return test::finish("cpu_kernels_test");
 }

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 #include "expect.h"
@@ -19,6 +20,7 @@ using engine::Cache;
 using engine::Config;
 using engine::CpuEngine;
 using engine::LinearKernel;
+using engine::Split;
 using engine::Token;
 using engine::Weights;
 
@@ -156,6 +158,94 @@ void test_fast_linear_gives_the_same_logits() {
   }
 }
 
+// Todo lo que hace `engine` tiene que dar exactamente lo mismo que `reference`.
+void expect_same_results(const CpuEngine& engine, const CpuEngine& reference) {
+  const Config& config = reference.config();
+  const int count = config.context;
+  const std::vector<Token> tokens = sample_tokens(count, config.vocab_size, 20);
+
+  const std::vector<float> expected = reference.forward(tokens.data(), count);
+  EXPECT_TRUE(engine.forward(tokens.data(), count) == expected);
+  for (const int length : {1, 2, 3, 5, 6, 7}) {
+    EXPECT_TRUE(engine.forward(tokens.data(), length) == reference.forward(tokens.data(), length));
+  }
+
+  Cache cache = engine.new_cache();
+  EXPECT_TRUE(engine.prefill(tokens.data(), 5, cache) == row_of(expected, 4, config.vocab_size));
+  for (int p = 5; p < count; ++p) {
+    EXPECT_TRUE(engine.decode_step(tokens[static_cast<std::size_t>(p)], cache) ==
+                row_of(expected, p, config.vocab_size));
+  }
+
+  EXPECT_TRUE(engine.generate_greedy(tokens.data(), 3, 6) ==
+              reference.generate_greedy(tokens.data(), 3, 6));
+}
+
+void test_threads_give_the_same_logits() {
+  // Con cualquier cantidad de hilos, y repartiendo siempre o solo cuando
+  // conviene, el motor da los mismos numeros que en un hilo, bit a bit.
+  std::vector<Config> models = configs();
+  // Uno bastante grande para que Split::WhenWorthIt llegue a repartir las capas
+  // lineales, la atencion y la GELU.
+  Config larger;
+  larger.vocab_size = 128;
+  larger.d_model = 128;
+  larger.n_layers = 2;
+  larger.n_heads = 4;
+  larger.context = 128;
+  larger.conv_width = 4;
+  larger.window = 0;
+  models.push_back(larger);
+  larger.window = 24;
+  models.push_back(larger);
+
+  for (const Config& config : models) {
+    const Weights weights = engine::random_weights(config, 19);
+    const CpuEngine reference(weights);
+    for (const int threads : {2, 3, 5}) {
+      for (const Split split : {Split::WhenWorthIt, Split::Always}) {
+        const CpuEngine engine(weights, LinearKernel::Fast, threads, split);
+        EXPECT_TRUE(engine.threads() == threads);
+        expect_same_results(engine, reference);
+      }
+    }
+  }
+}
+
+void test_one_engine_from_several_threads() {
+  // Dos hilos usan a la vez el mismo motor, cada uno con su secuencia: sus
+  // operaciones comparten los hilos del motor sin mezclarse.
+  Config config;
+  config.vocab_size = 64;
+  config.d_model = 32;
+  config.n_layers = 2;
+  config.n_heads = 2;
+  config.context = 24;
+  config.conv_width = 4;
+  config.window = 0;
+  const Weights weights = engine::random_weights(config, 23);
+  const CpuEngine reference(weights);
+  const CpuEngine engine(weights, LinearKernel::Fast, 3, Split::Always);
+
+  std::vector<std::vector<float>> results(2);
+  std::vector<std::vector<Token>> prompts;
+  for (std::uint32_t seed : {31u, 32u}) {
+    prompts.push_back(sample_tokens(config.context, config.vocab_size, seed));
+  }
+  std::vector<std::thread> callers;
+  for (std::size_t index = 0; index < 2; ++index) {
+    callers.emplace_back([&, index] {
+      results[index] = engine.forward(prompts[index].data(), config.context);
+    });
+  }
+  for (std::thread& caller : callers) {
+    caller.join();
+  }
+  for (std::size_t index = 0; index < 2; ++index) {
+    EXPECT_TRUE(results[index] == reference.forward(prompts[index].data(), config.context));
+  }
+}
+
 void test_forward_is_causal() {
   const Config config = small_config();
   const Weights weights = engine::random_weights(config, 5);
@@ -287,6 +377,15 @@ void test_rejects_invalid_input() {
     engine.forward(&outside, 1);
   }));
 
+  EXPECT_TRUE(engine.threads() == 1);
+  EXPECT_TRUE(throws<std::invalid_argument>([&] {
+    const CpuEngine no_threads(weights, LinearKernel::Fast, 0);
+  }));
+  // Varios hilos solo con las capas lineales rapidas.
+  EXPECT_TRUE(throws<std::invalid_argument>([&] {
+    const CpuEngine slow_threads(weights, LinearKernel::Reference, 2);
+  }));
+
   // Con el contexto lleno no entra otro token, y el intento no cambia la cache.
   Cache cache = engine.new_cache();
   engine.prefill(tokens.data(), config.context, cache);
@@ -311,6 +410,8 @@ int main() {
   test_forward_shape();
   test_cache_matches_forward();
   test_fast_linear_gives_the_same_logits();
+  test_threads_give_the_same_logits();
+  test_one_engine_from_several_threads();
   test_forward_is_causal();
   test_window();
   test_generate_greedy();

@@ -180,6 +180,131 @@ void linear_axpy_blocked(
               out);
 }
 
+namespace {
+
+// linear_axpy y linear_axpy_blocked sobre una franja de las salidas: las filas
+// de `weight_t` miden `weight_stride` y las de `y`, `y_stride`, que es mas que
+// las `out` salidas de la franja.
+//
+// Repiten los lazos de esas dos funciones en vez de compartirlos. Cuando las
+// cuatro usaban un mismo codigo, g++ 10.5 dejo de alinear el lazo de una fila
+// de linear_axpy, aun con -falign-loops=64, y esa capa quedo 25 % mas lenta
+// (docs/bitacora.md, entrada 10).
+inline void axpy_rows(const float* x,
+                      const float* weight_t,
+                      int weight_stride,
+                      const float* bias,
+                      float* y,
+                      int y_stride,
+                      int rows,
+                      int in,
+                      int out) {
+  for (int r = 0; r < rows; ++r) {
+    const float* x_row = x + static_cast<std::size_t>(r) * in;
+    // Sin __restrict__ el compilador no sabe que la salida no se solapa con
+    // los pesos y no puede vectorizar el lazo de adentro.
+    float* __restrict__ y_row = y + static_cast<std::size_t>(r) * y_stride;
+    for (int o = 0; o < out; ++o) {
+      y_row[o] = 0.f;
+    }
+    for (int i = 0; i < in; ++i) {
+      const float input = x_row[i];
+      const float* __restrict__ column = weight_t + static_cast<std::size_t>(i) * weight_stride;
+      for (int o = 0; o < out; ++o) {
+        y_row[o] += input * column[o];
+      }
+    }
+    if (bias != nullptr) {
+      for (int o = 0; o < out; ++o) {
+        y_row[o] += bias[o];
+      }
+    }
+  }
+}
+
+inline void axpy_rows_blocked(const float* x,
+                              const float* weight_t,
+                              int weight_stride,
+                              const float* bias,
+                              float* y,
+                              int y_stride,
+                              int rows,
+                              int in,
+                              int out) {
+  constexpr int BLOCK = 4;
+  int r = 0;
+  for (; r + BLOCK <= rows; r += BLOCK) {
+    const float* x0 = x + static_cast<std::size_t>(r) * in;
+    const float* x1 = x0 + in;
+    const float* x2 = x1 + in;
+    const float* x3 = x2 + in;
+    float* __restrict__ y0 = y + static_cast<std::size_t>(r) * y_stride;
+    float* __restrict__ y1 = y0 + y_stride;
+    float* __restrict__ y2 = y1 + y_stride;
+    float* __restrict__ y3 = y2 + y_stride;
+    for (int o = 0; o < out; ++o) {
+      y0[o] = 0.f;
+      y1[o] = 0.f;
+      y2[o] = 0.f;
+      y3[o] = 0.f;
+    }
+    for (int i = 0; i < in; ++i) {
+      const float a = x0[i];
+      const float b = x1[i];
+      const float c = x2[i];
+      const float d = x3[i];
+      const float* __restrict__ column = weight_t + static_cast<std::size_t>(i) * weight_stride;
+      for (int o = 0; o < out; ++o) {
+        const float w = column[o];
+        y0[o] += a * w;
+        y1[o] += b * w;
+        y2[o] += c * w;
+        y3[o] += d * w;
+      }
+    }
+    if (bias != nullptr) {
+      for (int o = 0; o < out; ++o) {
+        y0[o] += bias[o];
+        y1[o] += bias[o];
+        y2[o] += bias[o];
+        y3[o] += bias[o];
+      }
+    }
+  }
+  // Las filas que no completan un bloque, de a una.
+  axpy_rows(x + static_cast<std::size_t>(r) * in,
+            weight_t,
+            weight_stride,
+            bias,
+            y + static_cast<std::size_t>(r) * y_stride,
+            y_stride,
+            rows - r,
+            in,
+            out);
+}
+
+}
+
+void linear_axpy_blocked_slice(const float* x,
+                               const float* weight_t,
+                               const float* bias,
+                               float* y,
+                               int rows,
+                               int in,
+                               int out,
+                               int out_begin,
+                               int out_end) {
+  axpy_rows_blocked(x,
+                    weight_t + out_begin,
+                    out,
+                    bias != nullptr ? bias + out_begin : nullptr,
+                    y + out_begin,
+                    out,
+                    rows,
+                    in,
+                    out_end - out_begin);
+}
+
 void gelu(float* x, std::size_t count) {
   for (std::size_t i = 0; i < count; ++i) {
     x[i] = 0.5f * x[i] * (1.f + std::erf(x[i] * INV_SQRT_2));
@@ -308,6 +433,67 @@ void attention(const float* queries,
         for (int j = 0; j < head_dim; ++j) {
           mixed[j] += share * value[j];
         }
+      }
+    }
+  }
+}
+
+// Repite los lazos de `attention` en vez de compartirlos, por lo mismo que la
+// franja de la capa lineal.
+void attention_pairs(const float* queries,
+                     int query_stride,
+                     const float* keys,
+                     const float* values,
+                     float* out,
+                     int rows,
+                     int first_pos,
+                     int n_heads,
+                     int head_dim,
+                     int capacity,
+                     int window,
+                     int first,
+                     int step) {
+  const float scale = 1.f / std::sqrt(static_cast<float>(head_dim));
+  std::vector<float> scores(static_cast<std::size_t>(first_pos + rows));
+  const int pairs = rows * n_heads;
+  for (int pair = first; pair < pairs; pair += step) {
+    const int r = pair / n_heads;
+    const int h = pair % n_heads;
+    const int pos = first_pos + r;
+    const int first_key = window > 0 ? std::max(0, pos - window + 1) : 0;
+    const float* query = queries + static_cast<std::size_t>(r) * query_stride + h * head_dim;
+    const float* head_keys = keys + static_cast<std::size_t>(h) * capacity * head_dim;
+    const float* head_values = values + static_cast<std::size_t>(h) * capacity * head_dim;
+
+    float highest = 0.f;
+    for (int k = first_key; k <= pos; ++k) {
+      const float* key = head_keys + static_cast<std::size_t>(k) * head_dim;
+      float dot = 0.f;
+      for (int j = 0; j < head_dim; ++j) {
+        dot += query[j] * key[j];
+      }
+      scores[static_cast<std::size_t>(k)] = dot * scale;
+      if (k == first_key || scores[static_cast<std::size_t>(k)] > highest) {
+        highest = scores[static_cast<std::size_t>(k)];
+      }
+    }
+
+    // Softmax restando el maximo, para que la exponencial no desborde.
+    float total = 0.f;
+    for (int k = first_key; k <= pos; ++k) {
+      scores[static_cast<std::size_t>(k)] = std::exp(scores[static_cast<std::size_t>(k)] - highest);
+      total += scores[static_cast<std::size_t>(k)];
+    }
+
+    float* mixed = out + static_cast<std::size_t>(r) * n_heads * head_dim + h * head_dim;
+    for (int j = 0; j < head_dim; ++j) {
+      mixed[j] = 0.f;
+    }
+    for (int k = first_key; k <= pos; ++k) {
+      const float share = scores[static_cast<std::size_t>(k)] / total;
+      const float* value = head_values + static_cast<std::size_t>(k) * head_dim;
+      for (int j = 0; j < head_dim; ++j) {
+        mixed[j] += share * value[j];
       }
     }
   }

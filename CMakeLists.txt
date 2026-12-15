@@ -108,14 +108,22 @@ configure_engine_target(tokenizer)
 add_library(engine STATIC
   src/engine/weights.cpp
   src/engine/cpu_kernels.cpp
-  src/engine/cpu_engine.cpp)
+  src/engine/cpu_mt_kernels.cpp
+  src/engine/cpu_engine.cpp
+  src/engine/thread_pool.cpp)
 configure_engine_target(engine)
 
 add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
 add_engine_test(bpe_test tests/bpe_test.cpp)
 target_link_libraries(bpe_test PRIVATE tokenizer)
-foreach(name weights_test cpu_kernels_test cpu_engine_test reference_test)
+foreach(name
+    weights_test
+    thread_pool_test
+    cpu_kernels_test
+    cpu_mt_kernels_test
+    cpu_engine_test
+    reference_test)
   add_engine_test(${name} tests/${name}.cpp)
   target_link_libraries(${name} PRIVATE engine)
 endforeach()
@@ -137,7 +145,15 @@ add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
-foreach(name prefill_bench decode_bench kernels_bench decode_layers_bench linear_bench)
+foreach(name
+    prefill_bench
+    decode_bench
+    kernels_bench
+    decode_layers_bench
+    linear_bench
+    pool_bench
+    kernels_threads_bench
+    engine_threads_bench)
   add_engine_bench(${name} bench/${name}.cpp)
   target_link_libraries(${name} PRIVATE engine)
 endforeach()

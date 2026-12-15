@@ -3,15 +3,19 @@
 
   python3 bench/plot.py results/rtx3060ti/launch_overhead.csv
   python3 bench/plot.py results/rtx3060ti/launch_overhead.csv --view speedup --baseline cpu_seq
+  python3 bench/plot.py results/rtx3060ti/pool.csv --x threads --view scaling
 
 La vista `time` dibuja la mediana de cada serie contra el parametro que cambia,
 con el rango entre cuartiles como banda y, debajo, ese rango como porcentaje de
 la mediana. La vista `speedup` divide la mediana de una serie de referencia
-entre la de las demas. Una variante sin el parametro del eje (un costo fijo,
-por ejemplo) sale como linea horizontal.
+entre la de las demas. La vista `scaling` divide el primer punto de cada serie
+entre los demas de esa misma serie, y dibuja al lado la recta de lo ideal:
+sirve para ver cuanto se gana al dar mas hilos. Una variante sin el parametro
+del eje (un costo fijo, por ejemplo) sale como linea horizontal.
 
 `params` en el CSV es una lista de `clave=valor` separados por espacios. Una
-serie es una variante mas los parametros que no van en el eje.
+serie es una variante mas los parametros que no van en el eje. Con --series se
+eligen tambien las lineas horizontales: solo salen las que se nombran.
 
 El pie de cada figura lleva el entorno de la medicion, tomado del CSV.
 Necesita matplotlib; lo demas es la biblioteca estandar.
@@ -47,7 +51,7 @@ MAX_LEGEND_COLUMNS = 4
 # se mueva al cambiar el alto de la figura.
 FIGURE_WIDTH = 7.6
 FIGURE_EDGE = 0.3
-PLOT_HEIGHT = {"time": 4.1, "speedup": 2.9}
+PLOT_HEIGHT = {"time": 4.1, "speedup": 2.9, "scaling": 3.6}
 TITLE_WIDTH = 78  # caracteres que entran en el ancho de la figura
 
 SURFACE = "#ffffff"
@@ -235,9 +239,16 @@ def find_series(table, name):
 
 
 def select_series(table, names):
+    """Deja las series y las referencias nombradas, en el orden del CSV."""
+    known = [entry.name for entry in table.series] + [ref.name for ref in table.references]
     for name in names:
-        find_series(table, name)
-    return replace(table, series=[entry for entry in table.series if entry.name in names])
+        if name not in known:
+            raise PlotError(f"no existe la serie '{name}'; hay: " + ", ".join(known))
+    return replace(
+        table,
+        series=[entry for entry in table.series if entry.name in names],
+        references=[reference for reference in table.references if reference.name in names],
+    )
 
 
 def speedup_table(table, baseline_name):
@@ -264,6 +275,26 @@ def speedup_table(table, baseline_name):
             series.append(Series(entry.name, entry.slot, points))
     if not series:
         raise PlotError(f"no hay otra serie que comparar con '{baseline_name}'")
+    return replace(table, series=series, references=[])
+
+
+def scaling_table(table):
+    """Cuantas veces mas rapida es cada serie que ella misma en su primer punto."""
+    starts = unique(entry.points[0].x for entry in table.series)
+    if len(starts) != 1:
+        raise PlotError(
+            f"las series no empiezan en el mismo {table.x_key}: "
+            + ", ".join(format_number(start) for start in starts)
+        )
+    series = []
+    for entry in table.series:
+        base = entry.points[0]
+        # La banda combina cuartiles opuestos, como en speedup_table.
+        points = [
+            Point(point.x, base.low / point.high, base.median / point.median, base.high / point.low)
+            for point in entry.points
+        ]
+        series.append(Series(entry.name, entry.slot, points))
     return replace(table, series=series, references=[])
 
 
@@ -530,12 +561,15 @@ def draw(table, view, out_path, title=None, x_label=None, baseline=None):
         draw_series(ax, table, slots)
 
         xs = [point.x for entry in table.series for point in entry.points]
-        x_base = log_base(xs, 64)
+        # Al escalar, lo ideal es una recta solo si los dos ejes son logaritmicos.
+        x_base = log_base(xs, 1 if view == "scaling" else 64)
         if x_base:
             ax.set_xscale("log", base=x_base)
             ax.xaxis.set_minor_locator(ticker.NullLocator())
         if x_base == 2:
             ax.xaxis.set_major_locator(ticker.FixedLocator(power_of_two_ticks(xs)))
+        if view == "scaling":
+            ax.xaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: format_number(v)))
         ax.margins(x=0.03)
 
         if view == "time":
@@ -568,6 +602,43 @@ def draw(table, view, out_path, title=None, x_label=None, baseline=None):
             )
             ax.tick_params(labelbottom=False)
             bottom_axis = spread
+        elif view == "scaling":
+            first, last = min(xs), max(xs)
+            ax.plot(
+                [first, last],
+                [1.0, last / first],
+                color=INK_SECONDARY,
+                linewidth=0.75,
+                linestyle=(0, (4, 3)),
+                marker="",
+                zorder=1.5,
+            )
+            ax.annotate(
+                "ideal",
+                xy=(last, last / first),
+                xytext=(-5, 3),
+                textcoords="offset points",
+                ha="right",
+                va="bottom",
+                fontsize=7.5,
+                color=INK_SECONDARY,
+            )
+            ratios = [point.low for entry in table.series for point in entry.points]
+            ratios += [point.high for entry in table.series for point in entry.points]
+            ratios += [1.0, last / first]
+            low = math.floor(math.log2(min(ratios)))
+            high = math.ceil(math.log2(max(ratios)))
+            ax.set_yscale("log", base=2)
+            ax.set_ylim(2.0**low / 1.08, 2.0**high * 1.08)
+            ax.yaxis.set_major_locator(
+                ticker.FixedLocator([2.0**exponent for exponent in range(low, high + 1)])
+            )
+            ax.yaxis.set_minor_locator(ticker.NullLocator())
+            ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda v, _: format_ratio(v)))
+            ax.set_ylabel(f"veces más rápida que con {baseline}")
+            # Sin rotulo: todas las lineas salen de 1× y el texto las taparia.
+            ax.axhline(1.0, color=INK_SECONDARY, linewidth=0.75, zorder=1.5)
+            bottom_axis = ax
         else:
             ax.set_yscale("log")
             ax.yaxis.set_minor_formatter(ticker.NullFormatter())
@@ -634,9 +705,10 @@ def parse_arguments(argv):
     parser.add_argument("csv", help="CSV escrito por un benchmark con --csv")
     parser.add_argument(
         "--view",
-        choices=("time", "speedup"),
+        choices=("time", "speedup", "scaling"),
         default="time",
-        help="time: mediana y dispersion; speedup: veces mas rapida que --baseline",
+        help="time: mediana y dispersion; speedup: veces mas rapida que --baseline; "
+        "scaling: veces mas rapida que el primer punto de la misma serie",
     )
     parser.add_argument("--baseline", metavar="SERIE", help="serie de referencia de speedup")
     parser.add_argument("--x", metavar="CLAVE", help="parametro del eje, si hay mas de uno")
@@ -659,8 +731,12 @@ def main(argv=None):
             raise PlotError("--baseline solo se usa con --view speedup")
         if args.series:
             table = select_series(table, args.series.split(","))
+        baseline = args.baseline
+        if args.view == "scaling":
+            table = scaling_table(table)
+            baseline = f"{table.x_key}={format_number(table.series[0].points[0].x)}"
         out_path = args.out or default_output(args.csv, args.view)
-        draw(table, args.view, out_path, args.title, args.xlabel, args.baseline)
+        draw(table, args.view, out_path, args.title, args.xlabel, baseline)
     except PlotError as error:
         print(f"plot.py: {error}", file=sys.stderr)
         return 1

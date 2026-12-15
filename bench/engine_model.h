@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bench/harness.h"
@@ -73,6 +74,17 @@ inline const EngineKind ENGINE_KINDS[] = {
     {"cpu_seq", engine::LinearKernel::Reference},
     {"cpu_opt", engine::LinearKernel::Fast},
 };
+
+// Con cuantos hilos se mide: 1, 2, 4... hasta los que tiene la maquina.
+inline std::vector<int> thread_counts(const Options& options) {
+  const int available = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+  const int limit = options.quick ? std::min(available, 2) : available;
+  std::vector<int> counts;
+  for (int threads = 1; threads <= limit; threads *= 2) {
+    counts.push_back(threads);
+  }
+  return counts;
+}
 
 // Deja la cache como al empezar una secuencia, sin volver a pedir memoria.
 inline void reset(engine::Cache& cache) {
