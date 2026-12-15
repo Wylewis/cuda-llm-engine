@@ -1,13 +1,15 @@
 #pragma once
 
-// El modelo en un hilo de CPU: el forward completo, y el mismo calculo por
-// partes con un KV cache (prefill del prompt y un paso de decode por token
-// nuevo). Sigue a third_party/reference/model.py y tiene que dar sus mismas
-// salidas.
+// El modelo en la CPU: el forward completo, y el mismo calculo por partes con
+// un KV cache (prefill del prompt y un paso de decode por token nuevo). Sigue a
+// third_party/reference/model.py y tiene que dar sus mismas salidas. Corre en
+// un hilo o reparte cada operacion entre varios.
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
+#include "src/engine/thread_pool.h"
 #include "src/engine/weights.h"
 
 namespace engine {
@@ -36,13 +38,33 @@ enum class LinearKernel {
   Fast,
 };
 
+// Cuando reparte el motor una operacion entre sus hilos.
+enum class Split {
+  // Solo cuando a cada hilo le toca mas trabajo que lo que cuesta despertarlo.
+  WhenWorthIt,
+  // Siempre que haya algo que repartir. Sirve para medir cuanto cuesta
+  // repartir un trabajo demasiado chico.
+  Always,
+};
+
 class CpuEngine {
  public:
   // No copia los pesos: `weights` tiene que vivir mas que el motor.
-  explicit CpuEngine(const Weights& weights, LinearKernel linear = LinearKernel::Reference);
+  // Con `threads` mayor que 1 el motor crea ese numero de hilos, contando al
+  // que lo llama, y da exactamente los mismos resultados que con uno. Lanza
+  // std::invalid_argument si threads < 1, o si es mayor que 1 y `linear` no es
+  // LinearKernel::Fast, la unica forma que se reparte.
+  explicit CpuEngine(const Weights& weights,
+                     LinearKernel linear = LinearKernel::Reference,
+                     int threads = 1,
+                     Split split = Split::WhenWorthIt);
 
   const Config& config() const {
     return weights_.config();
+  }
+
+  int threads() const {
+    return pool_ != nullptr ? pool_->threads() : 1;
   }
 
   // Una secuencia vacia.
@@ -89,10 +111,24 @@ class CpuEngine {
               int in,
               int out) const;
 
+  // Las otras operaciones que se reparten cuando hay mas de un hilo.
+  void layer_norm(
+      const float* x, const float* weight, const float* bias, float* y, int rows, int width) const;
+  void attention(const float* qkv,
+                 const float* keys,
+                 const float* values,
+                 float* out,
+                 int rows,
+                 int first_pos) const;
+  void gelu(float* x, std::size_t count) const;
+
   const Weights& weights_;
   LinearKernel linear_;
+  Split split_;
   std::vector<Transposed> transposed_;
   std::vector<float> tok_emb_transposed_;
+  // Nulo con un solo hilo.
+  std::unique_ptr<ThreadPool> pool_;
 };
 
 }

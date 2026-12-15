@@ -1,0 +1,13 @@
+benchmark,variant,params,runs,iterations,min_us,q1_us,median_us,q3_us,max_us,backend,device,cuda,driver,cpu,threads,compiler,build
+prefill,cpu_seq,tokens=1,20,1,3444.5860,3481.2140,3495.4905,3512.2917,3552.9950,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=1,20,2,1280.6560,1298.0450,1309.7838,1323.4723,1368.8140,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_seq,tokens=8,20,1,26560.6010,26680.9107,26789.6705,26828.4735,27047.4410,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=8,20,1,4067.9370,4108.9650,4226.0500,4350.7103,4523.2750,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_seq,tokens=32,20,1,105623.9520,106644.7112,107241.0860,107677.2965,108172.2620,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=32,20,1,15670.5980,16767.3393,17162.9220,17552.6545,19215.8920,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_seq,tokens=64,20,1,211807.6500,212999.0253,215074.2705,215717.4260,216693.7550,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=64,20,1,34725.4790,35784.9412,37436.5530,37869.2147,39192.3490,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_seq,tokens=128,20,1,425004.2160,431392.1192,433657.9400,435920.8600,438805.6740,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=128,20,1,78631.2160,80958.1827,82616.6955,84956.7895,86623.5770,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_seq,tokens=256,20,1,867264.0840,877015.7325,879567.8045,882273.6102,894720.2530,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+prefill,cpu_opt,tokens=256,20,1,179259.0860,184658.3563,187328.1015,190259.0173,193417.9540,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release

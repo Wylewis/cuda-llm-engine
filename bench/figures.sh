@@ -115,3 +115,47 @@ for csv in results/*/decode_layers_opt.csv; do
     --title "Tiempo por capa de un paso de decode según la cantidad de capas, con las capas lineales directas y con las rápidas" \
     --xlabel "capas del modelo"
 done
+
+for csv in results/*/pool.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  series="gelu threads=1,gelu threads=2,gelu threads=4,gelu threads=8,gelu threads=16"
+  series="$series,empty threads=2,empty threads=4,empty threads=8,empty threads=16"
+  plot "$csv" --x values --out "$dir/pool_gelu.png" --series "$series" \
+    --title "Tiempo de la GELU sobre n valores repartida entre hilos: desde qué tamaño conviene repartir" \
+    --xlabel "valores"
+  plot "$csv" --x threads --view scaling \
+    --series "gelu values=4096,gelu values=65536,gelu values=1048576,memory_read megabytes=256" \
+    --title "Cuánto se gana con más hilos al calcular (la GELU) y al leer memoria (256 MB)" \
+    --xlabel "hilos"
+done
+
+for csv in results/*/kernels_threads.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  series="by_rows kernel=linear_fc1 rows=256,by_outputs kernel=linear_fc1 rows=256"
+  series="$series,by_outputs_shared_lines kernel=linear_fc1 rows=256"
+  series="$series,by_pairs kernel=attention rows=256,by_values kernel=gelu rows=256"
+  plot "$csv" --x threads --view scaling --series "$series" \
+    --title "Cuánto gana cada operación con más hilos, con 256 filas" \
+    --xlabel "hilos"
+  series="by_rows kernel=linear_fc1 threads=1,by_rows kernel=linear_fc1 threads=8"
+  series="$series,by_outputs kernel=linear_fc1 threads=8"
+  plot "$csv" --x rows --series "$series" --out "$dir/kernels_threads_rows.png" \
+    --title "Tiempo de la capa lineal de 256 a 1024 en un hilo y repartida entre 8, por filas y por salidas" \
+    --xlabel "filas, una por posición de la secuencia"
+done
+
+for csv in results/*/engine_threads.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  plot "$csv" --x threads --view scaling --out "$dir/engine_threads_prefill_scaling.png" \
+    --series "prefill tokens=8,prefill tokens=32,prefill tokens=128,prefill tokens=256" \
+    --title "Cuánto gana el prefill con más hilos, según el largo del prompt" \
+    --xlabel "hilos"
+  series="decode context=1,decode context=255"
+  series="$series,decode_split_always context=1,decode_split_always context=255"
+  plot "$csv" --x threads --series "$series" --out "$dir/engine_threads_decode.png" \
+    --title "Tiempo de un paso de decode según los hilos: repartiendo solo cuando conviene y repartiendo siempre" \
+    --xlabel "hilos"
+done

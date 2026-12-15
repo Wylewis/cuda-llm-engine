@@ -12,10 +12,10 @@ el código de referencia en PyTorch están en el
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
 tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
-tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor en un hilo
-de CPU, que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos y una forma rápida
-de las capas lineales que da los mismos bits; cada parte del proyecto entra por su propio pull
-request.
+tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
+que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
+capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos;
+cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -144,10 +144,10 @@ comparación y `bench/plot_losses.py` dibuja la curva de pérdida de cada uno.
 
 ## Motor
 
-El forward del modelo en C++, por ahora en un hilo de CPU ([`src/engine/`](src/engine)). Hace
-el cálculo de dos maneras que dan lo mismo: el forward completo de una secuencia, y por partes
-con un KV cache, con un prefill del prompt y un paso de decode por cada token nuevo. Esta
-versión es la referencia del motor: la de varios hilos y los kernels de GPU se comparan contra
+El forward del modelo en C++, por ahora en la CPU ([`src/engine/`](src/engine)). Hace el
+cálculo de dos maneras que dan lo mismo: el forward completo de una secuencia, y por partes con
+un KV cache, con un prefill del prompt y un paso de decode por cada token nuevo. La versión de
+un hilo es la referencia del motor: la de varios hilos y los kernels de GPU se comparan contra
 ella.
 
 ```
@@ -181,6 +181,15 @@ traspuesta de a una entrada sobre todas las salidas, y de a cuatro filas por pas
 mismas sumas en el mismo orden, así que da los mismos logits bit a bit, y una prueba lo exige.
 `generate` usa la rápida.
 
+El motor también reparte cada operación entre varios hilos. Un pool propio
+([`thread_pool.h`](src/engine/thread_pool.h)) crea los hilos una vez; para cada operación
+despierta con una `condition_variable` solo a los que tienen trabajo y espera con otra a que
+terminen. Las capas lineales y el LayerNorm se reparten por filas, la atención por pares de
+fila y cabeza y la GELU por tramos de valores. Cada salida la calcula un solo hilo con las
+mismas sumas, así que los logits son los mismos bit a bit con cualquier cantidad de hilos. Una
+operación se reparte solo si a cada hilo le toca más trabajo que lo que cuesta despertarlo:
+por eso un prompt largo usa todos los hilos y un paso de decode de una secuencia, uno solo.
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -195,6 +204,9 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `kernels_bench` | Cuánto tarda cada operación del motor y qué parte del prefill y del decode se lleva |
 | `decode_layers_bench` | Si el costo por capa de un paso de decode cambia cuando los pesos no entran en la caché |
 | `linear_bench` | Cuánto tarda una capa lineal según cómo se escriba el producto: la forma directa y tres pasos de optimización |
+| `pool_bench` | Cuánto cuesta repartir un trabajo entre hilos y desde qué tamaño conviene |
+| `kernels_threads_bench` | Cuánto gana cada operación del motor al repartirse entre hilos, según las filas y la forma de repartir |
+| `engine_threads_bench` | Cuánto gana el motor entero con varios hilos, en el prefill y en el decode |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -205,13 +217,17 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/kernels_bench --csv results/<maquina>/kernels.csv
 ./build/decode_layers_bench --csv results/<maquina>/decode_layers.csv
 ./build/linear_bench --csv results/<maquina>/linear.csv
+./build/pool_bench --csv results/<maquina>/pool.csv
+./build/kernels_threads_bench --csv results/<maquina>/kernels_threads.csv
+./build/engine_threads_bench --csv results/<maquina>/engine_threads.csv
 ```
 
-Los cinco del motor se corren desde la raíz del repositorio, porque leen el modelo de
+Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
 `models/tinystories`. Los de prefill, decode y operaciones miden el motor de dos maneras:
 `cpu_seq`, con las capas lineales en su forma directa, y `cpu_opt`, con la forma rápida. En
 `results/`, los archivos de esos benchmarks que terminan en `_opt` traen las dos series; los
-que no, son de antes de que existiera la forma rápida.
+que no, son de antes de que existiera la forma rápida. Los tres últimos miden con 1, 2, 4...
+hilos, hasta los que tenga la máquina.
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
 cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
@@ -232,7 +248,9 @@ python3 bench/plot.py results/<maquina>/launch_overhead.csv --view speedup --bas
 
 La primera forma dibuja la mediana de cada variante con su rango entre cuartiles como banda y,
 debajo, ese rango como porcentaje de la mediana. La segunda dibuja cuántas veces más rápida que
-una variante de referencia es cada una de las demás. El pie de cada figura lleva el entorno de la
+una variante de referencia es cada una de las demás. Una tercera, `--view scaling`, dibuja
+cuántas veces más rápida es cada variante que ella misma en su primer punto, junto a la recta
+de lo ideal: es la de los barridos de hilos. El pie de cada figura lleva el entorno de la
 medición, tomado del CSV. Necesita `matplotlib`, que ya está en la imagen de desarrollo.
 `./bench/figures.sh` regenera todas las figuras de `results/`.
 
@@ -255,6 +273,13 @@ Con la forma rápida de las capas lineales, en el mismo hilo y con las mismas in
 capa sola corre 8 veces más rápido, de 3,1 a 25 GFLOP/s; un token sale cada 1,3 a 1,7 ms y el
 prompt de 256 tokens da su primer token en 0,19 s. El motor gana menos que la capa porque más
 de la mitad de cada paso de decode ya es traer los 20 MB de pesos desde la memoria.
+
+![Cuánto gana el prefill con más hilos, según el largo del prompt](results/rtx3060ti/engine_threads_prefill_scaling.png)
+
+Con varios hilos, en los 8 núcleos de la misma máquina: el prompt de 256 tokens da su primer
+token en 34,5 ms con 16 hilos, 5,5 veces más rápido que con uno, y con 8 hilos las capas
+lineales llegan hasta 150 GFLOP/s. Un paso de decode no gana nada: repartir una operación
+cuesta entre 52 y 253 µs, según los hilos, y cada operación de un paso dura 41 o menos.
 
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.

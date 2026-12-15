@@ -137,6 +137,21 @@ class SelectionTest(unittest.TestCase):
         with self.assertRaises(plot.PlotError):
             plot.select_series(table, ["a", "z"])
 
+    def test_references_are_selected_like_series(self):
+        table = plot.build_table(sample_rows())
+        self.assertEqual([ref.name for ref in table.references], ["floor"])
+
+        only_series = plot.select_series(table, ["cpu"])
+        self.assertEqual([entry.name for entry in only_series.series], ["cpu"])
+        self.assertEqual(only_series.references, [])
+
+        with_floor = plot.select_series(table, ["gpu", "floor"])
+        self.assertEqual([entry.name for entry in with_floor.series], ["gpu"])
+        self.assertEqual([ref.name for ref in with_floor.references], ["floor"])
+
+        with self.assertRaises(plot.PlotError):
+            plot.select_series(table, ["cpu", "tpu"])
+
     def test_palette_is_never_cycled(self):
         rows = [row(f"v{index}", "n=1024", 1.0) for index in range(10)]
         table = plot.build_table(rows)
@@ -189,6 +204,32 @@ class SpeedupTest(unittest.TestCase):
             plot.speedup_table(table, "tpu")
         with self.assertRaises(plot.PlotError):
             plot.speedup_table(plot.select_series(table, ["cpu"]), "cpu")
+
+
+class ScalingTest(unittest.TestCase):
+    def rows(self):
+        return [
+            row("split", "threads=1", 8.0),
+            row("split", "threads=2", 4.0),
+            row("split", "threads=4", 16.0),
+            row("whole", "threads=1", 3.0),
+            row("whole", "threads=4", 1.0),
+        ]
+
+    def test_ratio_against_its_own_first_point(self):
+        table = plot.scaling_table(plot.build_table(self.rows()))
+        split, whole = table.series
+        self.assertEqual([point.median for point in split.points], [1.0, 2.0, 0.5])
+        self.assertEqual([point.x for point in whole.points], [1.0, 4.0])
+        self.assertAlmostEqual(whole.points[1].median, 3.0)
+        # La banda sale de cuartiles opuestos, tambien en el primer punto.
+        self.assertAlmostEqual(split.points[0].low, 0.9 / 1.1)
+        self.assertAlmostEqual(split.points[1].high, 8.0 * 1.1 / (4.0 * 0.9))
+
+    def test_series_must_start_at_the_same_point(self):
+        rows = self.rows() + [row("late", "threads=2", 1.0), row("late", "threads=4", 1.0)]
+        with self.assertRaises(plot.PlotError):
+            plot.scaling_table(plot.build_table(rows))
 
 
 class FormatTest(unittest.TestCase):
@@ -265,6 +306,9 @@ class FormatTest(unittest.TestCase):
         self.assertEqual(
             plot.default_output("results/pc/demo.csv", "speedup"), "results/pc/demo_speedup.png"
         )
+        self.assertEqual(
+            plot.default_output("results/pc/demo.csv", "scaling"), "results/pc/demo_scaling.png"
+        )
 
 
 class ResultsTest(unittest.TestCase):
@@ -304,10 +348,11 @@ class MainTest(unittest.TestCase):
         self.assertIn("tpu", errors)
 
     @unittest.skipUnless(HAS_MATPLOTLIB, "matplotlib no esta instalado")
-    def test_writes_both_views(self):
+    def test_writes_every_view(self):
         with tempfile.TemporaryDirectory() as directory:
             time_path = os.path.join(directory, "figuras", "time.png")
             speedup_path = os.path.join(directory, "speedup.png")
+            scaling_path = os.path.join(directory, "scaling.png")
 
             status, errors = self.run_main(RESULTS, "--out", time_path, "--title", "Prueba")
             self.assertEqual((status, errors), (0, ""))
@@ -315,8 +360,10 @@ class MainTest(unittest.TestCase):
                 RESULTS, "--view", "speedup", "--baseline", "cpu_seq", "--out", speedup_path
             )
             self.assertEqual((status, errors), (0, ""))
+            status, errors = self.run_main(RESULTS, "--view", "scaling", "--out", scaling_path)
+            self.assertEqual((status, errors), (0, ""))
 
-            for path in (time_path, speedup_path):
+            for path in (time_path, speedup_path, scaling_path):
                 with open(path, "rb") as file:
                     self.assertEqual(file.read(8), b"\x89PNG\r\n\x1a\n")
                 self.assertGreater(os.path.getsize(path), 10000)

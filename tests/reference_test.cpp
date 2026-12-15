@@ -131,13 +131,24 @@ void check_model(const std::string& model) {
               config.context,
               config.conv_width,
               config.window);
-  // Con las dos formas de hacer las capas lineales.
-  for (const engine::LinearKernel linear :
-       {engine::LinearKernel::Reference, engine::LinearKernel::Fast}) {
-    std::printf("  capas lineales: %s\n",
-                linear == engine::LinearKernel::Fast ? "rapidas" : "de referencia");
+
+  // Con las dos formas de hacer las capas lineales, y la rapida tambien
+  // repartida entre varios hilos.
+  struct Kind {
+    const char* name;
+    engine::LinearKernel linear;
+    int threads;
+  };
+
+  const Kind kinds[] = {
+      {"capas lineales de referencia", engine::LinearKernel::Reference, 1},
+      {"capas lineales rapidas", engine::LinearKernel::Fast, 1},
+      {"capas lineales rapidas, 4 hilos", engine::LinearKernel::Fast, 4},
+  };
+  for (const Kind& kind : kinds) {
+    std::printf("  %s\n", kind.name);
     std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
-    const engine::CpuEngine engine(weights, linear);
+    const engine::CpuEngine engine(weights, kind.linear, kind.threads);
     for (const test::Json& entry : reference.at("entries").items) {
       check_entry(engine, entry);
     }

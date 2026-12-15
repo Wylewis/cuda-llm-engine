@@ -1612,3 +1612,500 @@ Límites:
 - Buscar los 48 ms del prefill: medir el modelo con una operación menos cada vez.
 - Vectorizar la atención igual que las capas lineales, si después de los hilos sigue siendo
   la operación que más pesa en el decode.
+
+## 10. Cuánto ayudan los hilos al motor de CPU
+
+- **Fecha:** 2026-12-15
+- **Benchmarks:** `pool_bench`, `kernels_threads_bench` y `engine_threads_bench`
+- **Máquina:** `rtx3060ti`, solo su CPU
+- **Datos:** [`pool.csv`](../results/rtx3060ti/pool.csv),
+  [`kernels_threads.csv`](../results/rtx3060ti/kernels_threads.csv) y
+  [`engine_threads.csv`](../results/rtx3060ti/engine_threads.csv), en `results/rtx3060ti/`, y
+  los de control en [`threads_control/`](../results/rtx3060ti/threads_control)
+- **Figuras:** [`pool_gelu.png`](../results/rtx3060ti/pool_gelu.png),
+  [`pool_scaling.png`](../results/rtx3060ti/pool_scaling.png),
+  [`kernels_threads_scaling.png`](../results/rtx3060ti/kernels_threads_scaling.png),
+  [`kernels_threads_rows.png`](../results/rtx3060ti/kernels_threads_rows.png),
+  [`engine_threads_prefill_scaling.png`](../results/rtx3060ti/engine_threads_prefill_scaling.png)
+  y [`engine_threads_decode.png`](../results/rtx3060ti/engine_threads_decode.png)
+
+### Pregunta
+
+El motor usa un solo núcleo de los 8 que tiene la máquina. ¿Cuánto más rápido va si cada
+operación se reparte entre varios hilos? ¿Desde qué tamaño de trabajo conviene repartir? ¿Y es
+cierto lo que preveía la entrada 9, que al decode de una secuencia los hilos casi no lo ayudan?
+
+Es la versión `CPU-mt` que pide el enunciado: contra ella se mide desde qué tamaño gana la GPU.
+
+### Qué esperaba
+
+Escrito antes de escribir el pool de hilos y de medir nada con más de un hilo. Lo que sé de la
+máquina: 8 núcleos con 2 hilos cada uno, en dos grupos de 4 núcleos con 16 MB de caché L3 por
+grupo, 512 KB de L2 por núcleo, y la memoria en dos canales de DDR4 a 2133 MT/s, que dan como
+máximo teórico 34 GB por segundo. De la entrada 9: un hilo recorre los pesos a 36 GB por segundo
+cuando están en la caché y a unos 13 cuando no.
+
+El pool crea sus hilos una vez. Para repartir un trabajo los despierta con una
+`condition_variable` y espera con otra a que terminen; nadie espera dando vueltas.
+
+- **Lo que cuesta repartir.** Despertar a los hilos y esperar al último, sin que hagan nada:
+  espero entre 10 y 50 µs, más con más hilos. Es lo que tarda el sistema en poner a correr un
+  hilo dormido.
+- **Desde qué tamaño conviene.** Con la GELU, que cuesta 4,6 ns por valor y no depende de la
+  memoria: espero que repartir empiece a ganar entre 4 000 y 20 000 valores, es decir cuando el
+  trabajo en un hilo dura entre 20 y 90 µs. Con un millón de valores, entre 7 y 7,8 veces más
+  rápido con 8 hilos y entre 8,5 y 10 con 16.
+- **La capa lineal con 256 filas.** Los pesos están en la caché y el trabajo dura milisegundos:
+  espero entre 6 y 7,5 veces con 8 hilos, de 150 a 190 GFLOP/s, y con 16 hilos como mucho 20 %
+  más, porque los dos hilos de un núcleo comparten las mismas unidades de cálculo.
+- **Por filas o por salidas.** La capa se puede repartir dando a cada hilo un grupo de filas, y
+  entonces cada uno recorre la matriz entera, o un grupo de salidas, y entonces cada uno recorre
+  solo su franja de la matriz: con 8 hilos, 128 KB de la de 1 MB, que entran en su L2. Espero
+  que por salidas sea entre 0 y 15 % más rápido con 256 filas, y mucho más con 4 y 16 filas,
+  donde por filas no hay trabajo para todos los hilos.
+- **La capa lineal con una fila,** que es la del decode. El trabajo entero dura entre 6 y 27 µs,
+  lo mismo que cuesta despertar a los hilos. Espero que no gane: entre 0,5 y 1,5 veces la
+  velocidad de un hilo, y peor con 16 hilos que con 2.
+- **Prefill de 256 tokens.** En un hilo tarda 189,5 ms, y de esos solo 141 están en operaciones
+  que se pueden repartir; de los otros 48 no sé qué son. Si no se reparten, con 8 hilos quedan
+  48 + 141 / 8 = 66 ms, 2,9 veces. Si se reparten, 24 ms, 8 veces. Espero entre 3 y 6 veces,
+  de 30 a 65 ms. El resultado dice además algo de esos 48 ms.
+- **Paso de decode.** En un hilo tarda de 1,30 a 1,69 ms, repartidos en unas 31 operaciones de
+  entre 6 y 40 µs cada una. Repartir cada una cuesta lo mismo que hacerla. Y la parte que más
+  pesa, traer los pesos de la memoria, puede ganar como mucho 2 veces o poco más: de los 13 GB
+  por segundo que ya usa un hilo a los 34 que da la memoria. Espero que el mejor número de
+  hilos deje el paso entre 0,9 y 1,4 veces más rápido, y que con 16 hilos sea más lento que
+  con uno. O sea: los hilos no ayudan al decode de una sola secuencia.
+- **El tiempo por capa según cuántos pesos hay,** con hilos. Espero que el salto siga donde
+  estaba, cuando los pesos pasan de 16 MB, y que fuera de la caché los hilos ganen menos de 2
+  veces.
+- **La memoria.** Sumar un arreglo de 256 MB: espero entre 10 y 14 GB por segundo con un hilo y
+  entre 20 y 28 con 8.
+- **Los mismos bits.** Con cualquier cantidad de hilos el motor tiene que dar exactamente los
+  logits del de un hilo: cada salida la calcula un solo hilo, con las mismas sumas en el mismo
+  orden.
+
+Una posibilidad que no espero, pero anoto porque el experimento la puede mostrar: repartiendo
+por salidas, cada hilo recorre siempre la misma franja de cada matriz. Ocho hilos en los dos
+grupos de núcleos tienen entre todos 32 MB de L3, y los pesos son 20 MB. Si cada hilo se
+quedara en su núcleo, los pesos podrían vivir en la caché y el límite de la memoria
+desaparecería: el salto del tiempo por capa se correría de 16 MB a cerca de 32. No lo espero
+porque los hilos no están fijados a un núcleo y el contenedor corre dentro de una máquina
+virtual.
+
+### Qué se compara
+
+El pool y el motor con 1, 2, 4, 8 y 16 hilos. Con un hilo no hay pool: es el motor de la
+entrada 9.
+
+**El pool solo** (`pool_bench`):
+
+- un lazo vacío con una parte por hilo: lo que cuesta repartir;
+- la GELU sobre n valores, de 256 a un millón, en tantas partes como hilos: cálculo sin memoria;
+- la suma de un arreglo de 256 MB: memoria sin cálculo.
+
+**Cada operación** (`kernels_threads_bench`), con 1, 4, 16, 64 y 256 filas, repartiendo
+siempre, aunque el trabajo sea chico:
+
+| Reparto | Operación | Qué le toca a cada hilo |
+|---|---|---|
+| `by_rows` | Capa lineal | Un grupo de filas, de a 4; recorre la matriz entera |
+| `by_outputs` | Capa lineal | Un grupo de salidas, de a 16; recorre su franja de la matriz |
+| `by_outputs_shared_lines` | Capa lineal | Lo mismo, con la salida corrida media línea de caché |
+| `by_pairs` | Atención | Pares de fila y cabeza, intercalados |
+| `by_values` | GELU | Un tramo de valores |
+| `by_rows` | LayerNorm | Un grupo de filas |
+
+En `by_outputs` la salida empieza en un límite de línea de caché, de 64 bytes, y dos hilos
+nunca escriben en la misma línea. En `by_outputs_shared_lines` el límite entre dos franjas cae
+en el medio de una línea y los dos hilos escriben en ella: es la misma cuenta con falso
+compartido.
+
+**El motor entero** (`engine_threads_bench`), de dos maneras:
+
+- **Repartiendo cuando conviene,** que es como queda el motor: una operación se reparte solo
+  si a cada hilo le toca el trabajo de unos 75 µs. Las capas lineales, por filas.
+- **Repartiendo siempre** (las variantes `_split_always`): todo lo que se puede repartir se
+  reparte. Con menos de 8 filas las capas lineales se reparten por salidas.
+
+Con las dos se mide el prefill, el paso de decode y el paso de decode en modelos de 1 a 16
+capas con pesos al azar, el experimento de la entrada 8.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento, con `std::chrono::steady_clock`. Son dos
+corridas completas con la máquina en reposo y se versiona la segunda. En la misma corrida cada
+benchmark comprueba que con cualquier cantidad de hilos sale lo mismo que con uno, valor por
+valor.
+
+```
+./build/pool_bench --csv results/rtx3060ti/pool.csv
+./build/kernels_threads_bench --csv results/rtx3060ti/kernels_threads.csv
+./build/engine_threads_bench --csv results/rtx3060ti/engine_threads.csv
+```
+
+En la misma tanda se corrieron, sin cambios, `linear_bench`, `decode_bench` y `prefill_bench`
+de la entrada 9, para comprobar que el motor de un hilo no cambió. Sus datos están en
+`results/rtx3060ti/threads_control/`.
+
+Antes hubo dos tandas de exploración, de una corrida cada una, que no se versionan. Sirvieron
+para corregir el diseño y cuento qué mostraron en «Lo que salió mal».
+
+Antes de cada tanda se comprobó dos veces que no hubiera ningún juego abierto y que la CPU
+estuviera en reposo: 1 % de uso en promedio, con picos de hasta 7 %.
+
+### Resultado
+
+#### Lo que cuesta repartir
+
+Un lazo con una parte por hilo que no hace nada:
+
+| Hilos | Tiempo | En la otra corrida |
+|---:|---:|---:|
+| 2 | 51,6 µs | 52,0 µs |
+| 4 | 84,3 µs | 85,4 µs |
+| 8 | 140,8 µs | 141,2 µs |
+| 16 | 252,9 µs | 253,9 µs |
+
+Los cuatro puntos caen a menos de 6 % de la recta 22 + 14,5 µs por hilo.
+
+#### Desde qué tamaño conviene
+
+La GELU sobre n valores, que en un hilo cuesta de 4,01 a 4,07 ns por valor en todos los tamaños:
+
+| Valores | Un hilo | Con 2 | Con 4 | Con 8 | Con 16 |
+|---:|---:|---:|---:|---:|---:|
+| 256 | 1,03 µs | 0,02 | 0,01 | 0,01 | 0,00 |
+| 4 096 | 16,4 µs | 0,27 | 0,19 | 0,11 | 0,06 |
+| 16 384 | 66,5 µs | 0,79 | 0,66 | 0,43 | 0,25 |
+| 65 536 | 265,8 µs | 1,42 | 1,75 | 1,46 | 0,92 |
+| 262 144 | 1,06 ms | 1,81 | 2,96 | 3,36 | 2,83 |
+| 1 048 576 | 4,27 ms | 1,95 | 3,60 | 5,90 | 6,05 |
+
+Las columnas de hilos dicen cuántas veces más rápido que con uno. Repartir empieza a ganar
+entre 16 384 y 65 536 valores: entre 66 y 266 µs de trabajo en un hilo.
+
+![Tiempo de la GELU sobre n valores repartida entre hilos](../results/rtx3060ti/pool_gelu.png)
+
+Las líneas horizontales de la figura son el lazo vacío de cada cantidad de hilos: el piso que
+se paga por repartir, haya mucho o poco trabajo.
+
+El tiempo repartido se parece a la suma del trabajo dividido entre los hilos y el lazo vacío.
+Desde 16 384 valores, con 2 y 4 hilos lo medido queda a 3 % o menos de esa suma. Con 8 hilos
+tarda entre 3 y 16 % más que ella.
+
+![Cuánto se gana con más hilos al calcular y al leer memoria](../results/rtx3060ti/pool_scaling.png)
+
+#### La memoria
+
+Sumar un arreglo de 256 MB:
+
+| Hilos | Tiempo | Memoria leída |
+|---:|---:|---:|
+| 1 | 15,70 ms | 17,1 GB/s |
+| 2 | 10,03 ms | 26,8 GB/s |
+| 4 | 9,31 ms | 28,8 GB/s |
+| 8 | 9,45 ms | 28,4 GB/s |
+| 16 | 9,80 ms | 27,4 GB/s |
+
+La memoria se satura con 2 a 4 hilos, 1,7 veces por encima de lo que lee uno solo.
+
+#### Cada operación con 256 filas
+
+Cuántas veces más rápido que con un hilo:
+
+| Operación | Un hilo | Con 2 | Con 4 | Con 8 | Con 16 |
+|---|---:|---:|---:|---:|---:|
+| `qkv`, por filas | 4,08 ms | 1,95 | 3,58 | 5,79 | 5,51 |
+| `proj`, por filas | 1,37 ms | 1,85 | 3,13 | 3,83 | 3,56 |
+| `fc1`, por filas | 5,52 ms | 1,96 | 3,63 | 6,18 | 5,11 |
+| `fc2`, por filas | 5,51 ms | 1,95 | 3,66 | 6,15 | 5,66 |
+| Atención | 5,26 ms | 1,97 | 3,64 | 5,80 | 6,65 |
+| GELU | 1,77 ms | 1,69 | 2,89 | 3,73 | 3,93 |
+| LayerNorm | 0,108 ms | 0,99 | 0,94 | 0,63 | 0,39 |
+
+Con 8 hilos las capas lineales llegan a 143, 94, 150 y 150 GFLOP/s, desde 24,3 a 24,7 con
+uno. En la otra corrida las cuatro ganaron 5,59, 3,68, 5,80 y 5,35 veces con 8 hilos: es la
+medición que más cambió entre corridas, hasta 15 %.
+
+![Cuánto gana cada operación con más hilos, con 256 filas](../results/rtx3060ti/kernels_threads_scaling.png)
+
+La capa lineal repartida por salidas, con y sin falso compartido, frente a por filas. Todo
+contra la capa en un hilo:
+
+| Capa | Reparto | Con 2 | Con 4 | Con 8 | Con 16 |
+|---|---|---:|---:|---:|---:|
+| `fc2`, 256 salidas | por filas | 1,95 | 3,66 | 6,15 | 5,66 |
+| | por salidas | 1,58 | 2,39 | 3,93 | 3,34 |
+| | por salidas, compartiendo líneas | 0,54 | 1,73 | 1,98 | 1,33 |
+| `proj`, 256 salidas | por filas | 1,85 | 3,13 | 3,83 | 3,56 |
+| | por salidas | 1,71 | 2,75 | 3,20 | 2,45 |
+| | por salidas, compartiendo líneas | 0,57 | 1,46 | 2,67 | 1,70 |
+| `fc1`, 1 024 salidas | por filas | 1,96 | 3,63 | 6,18 | 5,11 |
+| | por salidas | 1,15 | 3,09 | 4,67 | 4,43 |
+| | por salidas, compartiendo líneas | 1,05 | 3,16 | 4,69 | 4,25 |
+| `qkv`, 768 salidas | por filas | 1,95 | 3,58 | 5,79 | 5,51 |
+| | por salidas | 1,05 | 3,07 | 5,09 | 4,58 |
+| | por salidas, compartiendo líneas | 1,06 | 3,23 | 4,53 | 3,25 |
+
+Con 8 hilos, por salidas tarda 14, 20, 32 y 56 % más que por filas en `qkv`, `proj`, `fc1` y
+`fc2`.
+
+#### Cada operación con pocas filas
+
+Con una fila, que es la del decode, repartir por salidas contra hacerla en un hilo:
+
+| Operación | Un hilo | Con 2 | Con 4 | Con 8 | Con 16 |
+|---|---:|---:|---:|---:|---:|
+| `qkv` | 21,2 µs | 0,28 | 0,22 | 0,14 | 0,08 |
+| `proj` | 6,5 µs | 0,11 | 0,07 | 0,04 | 0,02 |
+| `fc1` | 26,7 µs | 0,31 | 0,25 | 0,16 | 0,10 |
+| `fc2` | 26,2 µs | 0,31 | 0,26 | 0,16 | 0,10 |
+| Atención, una consulta sobre 256 claves | 41,1 µs | 0,54 | 0,42 | 0,42 | 0,41 |
+
+Repartida, la capa de una fila tarda entre 61 y 86 µs con 2 hilos y entre 265 y 273 con 16:
+poco más que el lazo vacío.
+
+La atención no baja de 0,41 porque con 4 cabezas se reparte como mucho entre 4 hilos.
+
+`fc1` según las filas, con 8 hilos, frente a un hilo:
+
+| Filas | Un hilo | Por filas | Por salidas |
+|---:|---:|---:|---:|
+| 1 | 26,7 µs | 1,01 | 0,16 |
+| 4 | 85,5 µs | 1,00 | 0,51 |
+| 16 | 342 µs | 1,80 | 1,60 |
+| 64 | 1,38 ms | 3,61 | 3,29 |
+| 256 | 5,52 ms | 6,18 | 4,67 |
+
+Por filas, con 1 y 4 filas no hay nada que repartir y el trabajo lo hace un hilo.
+
+![Tiempo de la capa lineal de 256 a 1024 en un hilo y repartida entre 8](../results/rtx3060ti/kernels_threads_rows.png)
+
+#### El motor entero
+
+El prefill, repartiendo cuando conviene:
+
+| Tokens | Un hilo | Con 2 | Con 4 | Con 8 | Con 16 | Lo mejor |
+|---:|---:|---:|---:|---:|---:|---|
+| 1 | 1,24 ms | 1,21 ms | 1,22 ms | 1,23 ms | 1,23 ms | igual que uno |
+| 8 | 4,14 ms | 3,60 ms | 3,75 ms | 3,89 ms | 3,92 ms | 1,15 veces, con 2 |
+| 32 | 17,3 ms | 11,4 ms | 10,7 ms | 11,9 ms | 12,0 ms | 1,62 veces, con 4 |
+| 64 | 37,9 ms | 22,3 ms | 15,8 ms | 15,6 ms | 16,1 ms | 2,42 veces, con 8 |
+| 128 | 83,5 ms | 48,8 ms | 29,2 ms | 21,8 ms | 22,6 ms | 3,84 veces, con 8 |
+| 256 | 190,3 ms | 104,9 ms | 60,8 ms | 40,4 ms | 34,5 ms | 5,52 veces, con 16 |
+
+Con 256 tokens y 8 hilos son 4,72 veces. En la otra corrida, 4,57 con 8 hilos y 5,36 con 16.
+
+![Cuánto gana el prefill con más hilos, según el largo del prompt](../results/rtx3060ti/engine_threads_prefill_scaling.png)
+
+Repartiendo siempre, el prefill de 1 token tarda 2,47 ms con 2 hilos y 9,10 ms con 16, contra
+1,26 con uno. El de 256 tokens gana 4,53 veces con 8 hilos y 5,02 con 16: algo menos que
+repartiendo cuando conviene.
+
+Un paso de decode:
+
+| Contexto | Un hilo | Cuando conviene, 2 a 16 hilos | Siempre, con 2 | Siempre, con 4 | Siempre, con 8 | Siempre, con 16 |
+|---:|---:|---|---:|---:|---:|---:|
+| 1 | 1,42 ms | de 1,41 a 1,43 ms | 2,45 ms | 3,58 ms | 5,71 ms | 9,26 ms |
+| 32 | 1,49 ms | de 1,49 a 1,51 ms | 2,63 ms | 3,76 ms | 5,82 ms | 9,29 ms |
+| 128 | 1,67 ms | de 1,67 a 1,71 ms | 2,56 ms | 3,56 ms | 5,76 ms | 9,33 ms |
+| 255 | 1,86 ms | de 1,86 a 1,90 ms | 2,61 ms | 3,58 ms | 5,82 ms | 9,26 ms |
+
+Repartiendo cuando conviene, un paso de decode no reparte nada: ninguna de sus operaciones
+llega al mínimo. El motor con hilos tarda lo mismo que con uno, a menos de 3 %.
+
+![Tiempo de un paso de decode según los hilos](../results/rtx3060ti/engine_threads_decode.png)
+
+Repartiendo siempre, un paso tiene 37 operaciones repartidas. Con 16 hilos, 37 lazos vacíos
+de 253 µs son 9,4 ms: casi todo el paso es despertar hilos.
+
+Dispersión: el rango entre cuartiles es de 1,6 % de la mediana en la fila típica de
+`pool_bench` y de `kernels_threads_bench` y de 2,3 % en la de `engine_threads_bench`. Entre
+las dos corridas las medianas cambiaron 0,5 %, 0,7 % y 2,5 % en la fila típica. Las peores,
+sin contar la GELU de valores anchos de «Lo que salió mal»: 15 % en `fc2` por filas con 256
+filas y 8 hilos, y 11 % en un paso de decode.
+
+#### El tiempo por capa según cuántos pesos hay
+
+Un paso de decode con 8 tokens de contexto, en modelos con pesos al azar:
+
+| Capas | Pesos | Un hilo | Siempre, con 2 | Siempre, con 4 | Siempre, con 8 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4,5 MB | 0,117 ms | 0,498 ms | 0,689 ms | 1,075 ms |
+| 2 | 7,6 MB | 0,210 ms | 0,932 ms | 1,257 ms | 1,960 ms |
+| 4 | 14,0 MB | 0,605 ms | 1,445 ms | 2,346 ms | 3,764 ms |
+| 8 | 26,6 MB | 1,952 ms | 3,195 ms | 4,471 ms | 7,491 ms |
+| 16 | 52,0 MB | 3,720 ms | 6,324 ms | 9,005 ms | 15,341 ms |
+
+Lo que agrega cada capa:
+
+| | Un hilo | Siempre, con 2 | Siempre, con 4 | Siempre, con 8 |
+|---|---:|---:|---:|---:|
+| De 1 a 2 capas, con los pesos en la caché | 0,093 ms | 0,433 ms | 0,569 ms | 0,886 ms |
+| De 8 a 16 capas, fuera de la caché | 0,221 ms | 0,391 ms | 0,567 ms | 0,981 ms |
+
+Repartiendo cuando conviene los tiempos son los de un hilo, porque el paso no se reparte.
+
+#### El motor de un hilo no cambió, pero su decode no mide siempre igual
+
+Los benchmarks de la entrada 9, sin cambios y en la misma tanda, contra lo versionado ahí:
+
+| Benchmark | Serie | Diferencia con la entrada 9 |
+|---|---|---|
+| `linear_bench` | las cuatro variantes | de −1,1 a +3,1 % |
+| `prefill_bench` | `cpu_seq` | de −0,9 a +0,9 % |
+| `prefill_bench` | `cpu_opt` | de −1,1 a +5,8 % |
+| `decode_bench` | `cpu_seq` | de −0,9 a +1,1 % |
+| `decode_bench` | `cpu_opt` | de −7,7 a +9,0 % |
+
+El mismo motor de un hilo, en la misma corrida y en dos ejecutables:
+
+| Contexto | En `decode_bench` | En `engine_threads_bench` | Diferencia |
+|---:|---:|---:|---:|
+| 1 | 1,205 ms | 1,421 ms | +18,0 % |
+| 8 | 1,281 ms | 1,479 ms | +15,5 % |
+| 32 | 1,304 ms | 1,492 ms | +14,4 % |
+| 64 | 1,408 ms | 1,534 ms | +9,0 % |
+| 128 | 1,513 ms | 1,665 ms | +10,0 % |
+| 255 | 1,840 ms | 1,855 ms | +0,8 % |
+
+En la otra corrida la diferencia fue de +2,8 a +10,4 %. Dentro de `engine_threads_bench`, en
+cambio, cinco motores creados por separado dan el mismo paso a menos de 3 %.
+
+#### Lo que salió mal
+
+**El costo de despertar a los hilos.** La primera versión del motor repartía una operación si
+a cada hilo le tocaban unos 20 µs de trabajo, que es lo que yo esperaba que costara repartir.
+En la primera tanda de exploración el lazo vacío costó entre 51 y 255 µs y el motor con hilos
+quedó más lento que con uno en los prompts cortos: el prefill de 8 tokens, 0,66 a 0,75 veces.
+Subí el mínimo a 150 µs y después, con la recta del lazo vacío, lo bajé a 75: con ese mínimo
+repartir entre dos nunca pierde, porque 150 µs de trabajo repartidos son 75 más los 52 del
+lazo, y con más trabajo las partes quedan cerca de las que dan el menor tiempo.
+
+**Un lazo que dejó de estar alineado.** Para repartir por salidas escribí la capa lineal sobre
+una franja, y junté su código con el de `linear_axpy` y `linear_axpy_blocked` para no
+repetirlo. En la primera tanda `linear_bench` dio 15 GFLOP/s con una fila donde la entrada 9
+había dado 20, y el paso de decode de un hilo, 1,52 a 1,99 ms en vez de 1,30 a 1,69. Miré el
+código de máquina:
+
+| | Dónde empieza el lazo de una fila | Mide |
+|---|---|---:|
+| En `main` | byte 0 de un bloque de 64 | 27 bytes |
+| Con el código compartido | byte 43 | 29 bytes |
+
+La opción `-falign-loops=64` seguía puesta. No obliga: g++ alinea solo los lazos que estima
+que lo valen, y al cambiar la forma de la función dejó de alinear ese. Probé los parámetros
+`align-threshold` y `align-loop-iterations` y no cambiaron nada. La solución fue dejar las dos
+funciones exactamente como estaban y escribir la franja como función aparte, con los lazos
+repetidos. Con eso volvieron a 19,5 a 20,5 GFLOP/s. Los lazos de la franja quedaron sin
+alinear, en los bytes 51 y 44, y por eso con una fila de `qkv` tarda 26,5 µs en un hilo donde
+`linear_axpy` tarda 21,2.
+
+**La GELU cuesta según el valor.** La primera versión de `pool_bench` usaba valores entre −3
+y 3 y la GELU costó 60 ns por valor, 13 veces lo que cuesta en el motor. Con valores entre −1
+y 1 cuesta 4,04 ns. El benchmark conserva una medición con los valores anchos: 52 y 69 ns por
+valor en las dos corridas, con mucha dispersión. `erf` tiene varios caminos según el tamaño de
+su argumento. No medí cuál toman las activaciones del modelo; solo sé que su costo, 4,6 ns, es
+el del camino corto.
+
+**Un pool que despertaba a todos.** El primer pool usaba una sola `condition_variable` y
+`notify_all`: un lazo de dos partes despertaba a los 15 hilos. Lo cambié por una
+`condition_variable` por hilo antes de medir nada en la PC, así que no tengo números de la
+diferencia.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Repartir un lazo vacío | de 10 a 50 µs | 52 µs con 2 hilos, 141 con 8 y 253 con 16 |
+| Desde cuántos valores conviene repartir la GELU | entre 4 000 y 20 000 | entre 16 384 y 65 536 |
+| GELU con un millón de valores | de 7 a 7,8 veces con 8 hilos; de 8,5 a 10 con 16 | 5,9 y 6,05 veces |
+| Capa lineal con 256 filas y 8 hilos | de 6 a 7,5 veces, de 150 a 190 GFLOP/s | de 5,8 a 6,2 veces y de 143 a 150 GFLOP/s; `proj`, 3,8 veces y 94 |
+| 16 hilos frente a 8, en la capa lineal | hasta 20 % más rápido | entre 5 y 17 % más lento |
+| Por salidas frente a por filas, con 256 filas | de 0 a 15 % más rápido | tarda entre 14 y 56 % más, con 8 hilos |
+| Por salidas con 4 y 16 filas | mucho más rápido que por filas | con 4 filas pierde contra un hilo; con 16, igual o peor que por filas |
+| Capa lineal con una fila | de 0,5 a 1,5 veces, peor con 16 hilos | de 0,02 a 0,31 veces, peor con 16 |
+| Prefill de 256 tokens con 8 hilos | de 3 a 6 veces, de 30 a 65 ms | 4,7 veces, 40,4 ms; con 16 hilos, 5,5 veces y 34,5 ms |
+| Paso de decode, con el mejor número de hilos | de 0,9 a 1,4 veces | 1,0: lo mejor es un hilo |
+| Paso de decode con 16 hilos | más lento que con uno | repartiendo siempre, entre 4,9 y 6,3 veces más lento |
+| El salto del tiempo por capa, con hilos | sigue en 16 MB | no se pudo ver |
+| Memoria | de 10 a 14 GB/s con un hilo, de 20 a 28 con 8 | 17,1 y 28,4; el máximo, 28,8, con 4 |
+| Los mismos bits con cualquier cantidad de hilos | Sí | Sí, en todas las mediciones |
+
+- **Los hilos sirven al prefill y no al decode.** Un prompt de 256 tokens da su primer token
+  en 34,5 ms con 16 hilos, 5,5 veces más rápido. Un paso de decode de una secuencia no gana
+  nada con ninguna cantidad de hilos: el motor con hilos lo hace en uno.
+- **El motivo no es el que yo creía.** En la entrada 9 dije que al decode lo limitaba traer los
+  pesos de la memoria. Eso sigue siendo cierto para un hilo, pero lo que impide repartirlo es
+  otra cosa: cada operación de un paso dura entre 6 y 41 µs y despertar a un solo hilo más
+  cuesta 52.
+- **El costo de repartir es fijo y grande.** Entre 52 y 253 µs por operación, sin importar el
+  trabajo. Por eso el tamaño manda: con 8 hilos la capa lineal gana 6,2 veces con 256 filas,
+  3,6 con 64 y 1,8 con 16.
+- **Más hilos que núcleos no ayuda a las capas lineales.** Con 16 hilos sobre 8 núcleos van
+  entre 5 y 17 % más lento que con 8. La atención sí gana, 15 %, y la GELU 5 %.
+- **El falso compartido se mide.** Con las mismas cuentas, que dos hilos escriban en la misma
+  línea de caché deja a la capa de 256 salidas en 0,54 veces la velocidad de un hilo con 2
+  hilos, contra 1,58 cuando no la comparten: tres veces de diferencia. En las capas de 768 y
+  1 024 salidas casi no se nota, porque la línea compartida es una parte más chica de cada
+  franja.
+- **Los 48 ms del prefill que no estaban en ninguna operación se reparten.** Con 8 hilos el
+  prefill entero tarda 40,4 ms: si esos 48 ms fueran trabajo de un solo hilo no podría bajar
+  de 48. Están dentro de las operaciones que se reparten. Sigo sin saber qué son.
+
+En qué me equivoqué:
+
+- **Despertar un hilo cuesta 5 veces lo que supuse.** Esperaba de 10 a 50 µs y son de 52 a
+  253. El contenedor corre dentro de una máquina virtual; no medí cuánto de ese costo es de
+  ella.
+- **Repartir por salidas es peor, no mejor.** Supuse que la franja de cada hilo, al entrar en
+  su L2, lo haría más rápido. Sin falso compartido pierde igual: tarda entre 14 y 56 % más.
+  Con 2 hilos las capas de 768 y 1 024 salidas ganan solo 1,05 y 1,15 veces, y no sé por qué.
+- **Los dos hilos de un núcleo no suman en las capas lineales.** Esperaba hasta 20 % más y
+  restan.
+- **Compartir código entre funciones cambió su velocidad.** No preví que juntar cuatro
+  funciones en una dejara 25 % más lenta a una de ellas, con la opción de alineación puesta.
+- **El experimento de las capas no respondió su pregunta.** Quería ver si con hilos se movía
+  el salto de los 16 MB. Repartir cada capa cuesta entre 0,3 y 0,8 ms y lo que quería ver son
+  0,13 ms por capa. Con 2 y 4 hilos la capa cuesta lo mismo dentro y fuera de la caché, 0,43
+  contra 0,39 y 0,57 contra 0,57 ms: es compatible con que repartidos los pesos llegan a
+  tiempo, pero no lo prueba.
+
+Qué significa para el proyecto:
+
+- **`CPU-mt` queda definido así:** el prefill con 8 o 16 hilos y el decode con uno. En el
+  decode de una secuencia, la GPU se compara contra un hilo.
+- **El servidor sí puede usar los hilos en el decode.** Un paso con 16 peticiones son 16 filas
+  por operación, y ahí la capa lineal ya gana 1,8 veces; con 64, 3,6. Es una previsión: se
+  mide con el servidor.
+- **Hay un paso de optimización a la vista:** que los hilos esperen girando un momento antes
+  de dormirse. Dentro de un prefill las operaciones vienen una tras otra y cada una paga el
+  despertar entero. No lo hice en este PR, que deja la versión con `condition_variable` como
+  línea base.
+- **`-falign-loops=64` no alcanza.** Cada vez que se toca un kernel hay que volver a correr
+  `linear_bench` y mirar dónde quedaron sus lazos.
+- **El decode de un hilo no se compara entre dos ejecutables** con menos de 20 % de
+  diferencia. Las comparaciones de esta entrada son todas dentro del mismo proceso.
+
+Límites:
+
+- Una sola máquina, y dentro de una máquina virtual. El costo de despertar a un hilo puede ser
+  muy distinto en otra.
+- Los hilos no están fijados a un núcleo.
+- No sé por qué el paso de decode de un hilo cambia hasta 18 % de un ejecutable a otro. Mi
+  sospecha, sin comprobar, es dónde quedan los pesos en la memoria de cada proceso.
+- El mínimo de 75 µs sale de la recta del lazo vacío de esta máquina.
+- La capa lineal por salidas se midió con sus lazos sin alinear.
+- El modelo es chico: con 256 filas una operación dura entre 1 y 6 ms. Los modelos grandes
+  del enunciado tienen operaciones cientos de veces más largas y ahí el costo de repartir no
+  pesa.
+
+### Siguiente
+
+- Los kernels de GPU ingenuos, medidos contra `cpu_seq`, `cpu_opt` y este `CPU-mt`.
+- Los modelos grandes con pesos al azar: ahí se ve cuánto dan los hilos cuando repartir no
+  cuesta nada frente al trabajo.
+- Si hace falta un `CPU-mt` más fuerte en tamaños chicos: hilos que esperan girando antes de
+  dormirse, medido contra esta versión.
+- El decode en lote, cuando exista el servidor.

@@ -1,14 +1,50 @@
 #include "src/engine/cpu_engine.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
 #include "src/engine/cpu_kernels.h"
+#include "src/engine/cpu_mt_kernels.h"
 
 namespace engine {
 
-CpuEngine::CpuEngine(const Weights& weights, LinearKernel linear)
-    : weights_(weights), linear_(linear) {
+namespace {
+
+// Lo minimo que le tiene que tocar a cada hilo para que repartir una operacion
+// valga la pena: el trabajo de unos 75 microsegundos. En la maquina donde se
+// midio, repartir entre p hilos costo unos 22 + 15 p microsegundos, asi que con
+// ese minimo repartir nunca pierde, y con menos partes de las que hay hilos
+// queda cerca de lo mejor (docs/bitacora.md, entrada 10). Cada constante esta
+// en la unidad de su operacion.
+constexpr long LINEAR_PART_PRODUCTS = 750000;  // pesos por filas
+constexpr int ATTENTION_PART_KEYS = 2048;      // claves, sumando las cabezas
+constexpr int GELU_PART_VALUES = 16384;
+constexpr int LAYER_NORM_PART_VALUES = 49152;
+
+// La capa lineal trabaja de a 4 filas, y con menos de dos bloques no hay
+// filas que repartir.
+constexpr int ROW_BLOCK = 4;
+// Una linea de cache, en float: lo menos que tiene sentido dar a un hilo.
+constexpr int CACHE_LINE = 16;
+
+int round_up(long value, int multiple) {
+  return static_cast<int>((value + multiple - 1) / multiple) * multiple;
+}
+
+}
+
+CpuEngine::CpuEngine(const Weights& weights, LinearKernel linear, int threads, Split split)
+    : weights_(weights), linear_(linear), split_(split) {
+  if (threads < 1) {
+    throw std::invalid_argument("el motor necesita al menos un hilo");
+  }
+  if (threads > 1 && linear != LinearKernel::Fast) {
+    throw std::invalid_argument("con varios hilos el motor usa LinearKernel::Fast");
+  }
+  if (threads > 1) {
+    pool_ = std::make_unique<ThreadPool>(threads);
+  }
   const Config& config = weights_.config();
   transposed_.resize(static_cast<std::size_t>(config.n_layers));
   if (linear_ != LinearKernel::Fast) {
@@ -39,11 +75,81 @@ void CpuEngine::linear(const float* x,
                        int rows,
                        int in,
                        int out) const {
-  if (linear_ == LinearKernel::Fast) {
-    cpu::linear_axpy_blocked(x, transposed.data(), bias, y, rows, in, out);
-  } else {
+  if (linear_ != LinearKernel::Fast) {
     cpu::linear(x, weight, bias, y, rows, in, out);
+  } else if (pool_ == nullptr) {
+    cpu::linear_axpy_blocked(x, transposed.data(), bias, y, rows, in, out);
+  } else if (split_ == Split::Always && rows < 2 * ROW_BLOCK) {
+    // Sin filas que repartir, lo unico que se puede repartir son las salidas.
+    cpu_mt::linear_by_outputs(*pool_, x, transposed.data(), bias, y, rows, in, out, CACHE_LINE);
+  } else {
+    // Por filas: medido, rinde mas que por salidas (docs/bitacora.md, entrada 10).
+    const long grain =
+        split_ == Split::Always ? 1 : LINEAR_PART_PRODUCTS / (static_cast<long>(in) * out) + 1;
+    cpu_mt::linear_by_rows(
+        *pool_, x, transposed.data(), bias, y, rows, in, out, round_up(grain, ROW_BLOCK));
   }
+}
+
+void CpuEngine::layer_norm(
+    const float* x, const float* weight, const float* bias, float* y, int rows, int width) const {
+  if (pool_ == nullptr) {
+    cpu::layer_norm(x, weight, bias, y, rows, width);
+    return;
+  }
+  const int grain = split_ == Split::Always ? 1 : std::max(1, LAYER_NORM_PART_VALUES / width);
+  cpu_mt::layer_norm(*pool_, x, weight, bias, y, rows, width, grain);
+}
+
+void CpuEngine::attention(const float* qkv,
+                          const float* keys,
+                          const float* values,
+                          float* out,
+                          int rows,
+                          int first_pos) const {
+  const Config& config = weights_.config();
+  const int stride = 3 * config.d_model;
+  if (pool_ == nullptr) {
+    cpu::attention(qkv,
+                   stride,
+                   keys,
+                   values,
+                   out,
+                   rows,
+                   first_pos,
+                   config.n_heads,
+                   config.head_dim(),
+                   config.context,
+                   config.window);
+    return;
+  }
+  // Cuantas claves atiende, en promedio, cada consulta de esta llamada.
+  int keys_per_query = first_pos + (rows + 1) / 2;
+  if (config.window > 0) {
+    keys_per_query = std::min(keys_per_query, config.window);
+  }
+  const int grain = split_ == Split::Always ? 1 : std::max(1, ATTENTION_PART_KEYS / keys_per_query);
+  cpu_mt::attention(*pool_,
+                    qkv,
+                    stride,
+                    keys,
+                    values,
+                    out,
+                    rows,
+                    first_pos,
+                    config.n_heads,
+                    config.head_dim(),
+                    config.context,
+                    config.window,
+                    grain);
+}
+
+void CpuEngine::gelu(float* x, std::size_t count) const {
+  if (pool_ == nullptr) {
+    cpu::gelu(x, count);
+    return;
+  }
+  cpu_mt::gelu(*pool_, x, count, split_ == Split::Always ? CACHE_LINE : GELU_PART_VALUES);
 }
 
 Cache CpuEngine::new_cache() const {
@@ -129,7 +235,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
     float* values = cache.values[slot].data();
     float* history = cache.conv_history[slot].data();
 
-    cpu::layer_norm(x.data(), layer.ln1_weight, layer.ln1_bias, normed.data(), count, d);
+    layer_norm(x.data(), layer.ln1_weight, layer.ln1_bias, normed.data(), count, d);
     cpu::causal_conv(normed.data(),
                      history,
                      layer.conv_weight,
@@ -141,7 +247,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
     cpu::shift_history(history, normed.data(), count, d, config.conv_width);
     cpu::add(x.data(), branch.data(), cells);
 
-    cpu::layer_norm(x.data(), layer.ln2_weight, layer.ln2_bias, normed.data(), count, d);
+    layer_norm(x.data(), layer.ln2_weight, layer.ln2_bias, normed.data(), count, d);
     linear(normed.data(),
            layer.qkv_weight,
            transposed.qkv,
@@ -158,17 +264,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
                            config.n_heads,
                            config.head_dim(),
                            config.context);
-    cpu::attention(qkv.data(),
-                   3 * d,
-                   keys,
-                   values,
-                   mixed.data(),
-                   count,
-                   first_pos,
-                   config.n_heads,
-                   config.head_dim(),
-                   config.context,
-                   config.window);
+    attention(qkv.data(), keys, values, mixed.data(), count, first_pos);
     linear(mixed.data(),
            layer.proj_weight,
            transposed.proj,
@@ -179,7 +275,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
            d);
     cpu::add(x.data(), branch.data(), cells);
 
-    cpu::layer_norm(x.data(), layer.ln3_weight, layer.ln3_bias, normed.data(), count, d);
+    layer_norm(x.data(), layer.ln3_weight, layer.ln3_bias, normed.data(), count, d);
     linear(normed.data(),
            layer.fc1_weight,
            transposed.fc1,
@@ -188,7 +284,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
            count,
            d,
            4 * d);
-    cpu::gelu(hidden.data(), 4 * cells);
+    gelu(hidden.data(), 4 * cells);
     linear(hidden.data(),
            layer.fc2_weight,
            transposed.fc2,
@@ -205,7 +301,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
   // productos contra la tabla de embeddings entera.
   const int rows = all_logits ? count : 1;
   const float* last = x.data() + static_cast<std::size_t>(count - rows) * d;
-  cpu::layer_norm(last, weights_.ln_f_weight(), weights_.ln_f_bias(), normed.data(), rows, d);
+  layer_norm(last, weights_.ln_f_weight(), weights_.ln_f_bias(), normed.data(), rows, d);
   std::vector<float> logits(static_cast<std::size_t>(rows) * config.vocab_size);
   linear(normed.data(),
          weights_.tok_emb(),

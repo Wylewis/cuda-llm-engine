@@ -56,6 +56,19 @@ void linear_axpy(
 void linear_axpy_blocked(
     const float* x, const float* weight_t, const float* bias, float* y, int rows, int in, int out);
 
+// Las salidas out_begin .. out_end - 1 de linear_axpy_blocked, y nada mas: el
+// resto de `y` queda como estaba. Varios hilos pueden repartirse asi las
+// salidas de una misma capa, y cada uno recorre solo su franja de la matriz.
+void linear_axpy_blocked_slice(const float* x,
+                               const float* weight_t,
+                               const float* bias,
+                               float* y,
+                               int rows,
+                               int in,
+                               int out,
+                               int out_begin,
+                               int out_end);
+
 // GELU exacta, 0.5 x (1 + erf(x / sqrt(2))), en el lugar.
 void gelu(float* x, std::size_t count);
 
@@ -106,6 +119,26 @@ void attention(const float* queries,
                int head_dim,
                int capacity,
                int window);
+
+// Lo mismo que `attention`, pero solo para algunos pares de fila y cabeza. Los
+// pares se numeran fila * n_heads + cabeza, y se calculan `first`, first + step,
+// first + 2 step... El resto de `out` queda como estaba. Varios hilos se
+// reparten asi los pares intercalados, porque las ultimas filas atienden a mas
+// claves que las primeras y dar a cada hilo un tramo seguido los cargaria
+// distinto.
+void attention_pairs(const float* queries,
+                     int query_stride,
+                     const float* keys,
+                     const float* values,
+                     float* out,
+                     int rows,
+                     int first_pos,
+                     int n_heads,
+                     int head_dim,
+                     int capacity,
+                     int window,
+                     int first,
+                     int step);
 
 // El indice del mayor valor; en un empate, el primero.
 int argmax(const float* values, int count);
