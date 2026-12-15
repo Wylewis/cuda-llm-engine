@@ -61,6 +61,19 @@ inline void describe_model(const engine::Config& config) {
               config.window);
 }
 
+// Las dos versiones del motor en un hilo que se miden lado a lado.
+struct EngineKind {
+  const char* variant;
+  engine::LinearKernel linear;
+};
+
+// cpu_seq es la forma directa, la referencia; cpu_opt, la misma con las capas
+// lineales rapidas.
+inline const EngineKind ENGINE_KINDS[] = {
+    {"cpu_seq", engine::LinearKernel::Reference},
+    {"cpu_opt", engine::LinearKernel::Fast},
+};
+
 // Deja la cache como al empezar una secuencia, sin volver a pedir memoria.
 inline void reset(engine::Cache& cache) {
   cache.pos = 0;

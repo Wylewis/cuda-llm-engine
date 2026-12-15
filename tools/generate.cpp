@@ -65,7 +65,7 @@ int generate(const std::string& model, const std::string& prompt, int max_new) {
                             " tokens y el contexto es de " + std::to_string(config.context));
   }
 
-  const engine::CpuEngine engine(weights);
+  const engine::CpuEngine engine(weights, engine::LinearKernel::Fast);
   engine::Cache cache = engine.new_cache();
   const auto prefill_start = std::chrono::steady_clock::now();
   std::vector<float> logits = engine.prefill(tokens.data(), prompt_tokens, cache);

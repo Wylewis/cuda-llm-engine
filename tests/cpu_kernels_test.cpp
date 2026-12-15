@@ -88,6 +88,53 @@ void test_linear() {
   EXPECT_TRUE((y == std::vector<float>{7, 1.5f, 7, 3.5f}));
 }
 
+void test_transpose() {
+  // De 2 x 3 a 3 x 2.
+  const std::vector<float> matrix = {1, 2, 3, 4, 5, 6};
+  std::vector<float> transposed(6);
+  cpu::transpose(matrix.data(), transposed.data(), 2, 3);
+  EXPECT_TRUE((transposed == std::vector<float>{1, 4, 2, 5, 3, 6}));
+}
+
+void test_linear_variants() {
+  // Las formas rapidas contra `linear`, con tamanos que no son multiplos de 4
+  // ni de 8 para pasar por los restos de cada lazo.
+  std::uint32_t seed = 100;
+  for (const int in : {1, 3, 7, 8, 9, 16, 33}) {
+    for (const int out : {1, 2, 5, 17}) {
+      for (const int rows : {1, 2, 3, 4, 5, 8, 9}) {
+        const std::vector<float> x = pseudo_random(static_cast<std::size_t>(rows * in), ++seed);
+        const std::vector<float> weight = pseudo_random(static_cast<std::size_t>(out * in), ++seed);
+        const std::vector<float> bias = pseudo_random(static_cast<std::size_t>(out), ++seed);
+        std::vector<float> weight_t(weight.size());
+        cpu::transpose(weight.data(), weight_t.data(), out, in);
+
+        for (const float* b : {bias.data(), static_cast<const float*>(nullptr)}) {
+          const std::size_t size = static_cast<std::size_t>(rows * out);
+          std::vector<float> expected(size);
+          std::vector<float> axpy(size, 99.f);
+          std::vector<float> blocked(size, 99.f);
+          std::vector<float> unrolled(size, 99.f);
+          cpu::linear(x.data(), weight.data(), b, expected.data(), rows, in, out);
+          cpu::linear_axpy(x.data(), weight_t.data(), b, axpy.data(), rows, in, out);
+          cpu::linear_axpy_blocked(x.data(), weight_t.data(), b, blocked.data(), rows, in, out);
+          cpu::linear_unrolled(x.data(), weight.data(), b, unrolled.data(), rows, in, out);
+
+          // Las mismas sumas en el mismo orden: identico, no solo parecido.
+          EXPECT_TRUE(axpy == expected);
+          EXPECT_TRUE(blocked == expected);
+          // Con varios acumuladores cambia el orden de las sumas. Con menos de
+          // 8 entradas no llega a usarlos y tambien es identico.
+          EXPECT_TRUE(close(unrolled, expected));
+          if (in < 8) {
+            EXPECT_TRUE(unrolled == expected);
+          }
+        }
+      }
+    }
+  }
+}
+
 void test_gelu() {
   std::vector<float> x = {0, 1, -1, 3, -3, 0.5f, -10};
   std::vector<float> expected;
@@ -443,6 +490,8 @@ int main() {
   test_embed();
   test_layer_norm();
   test_linear();
+  test_transpose();
+  test_linear_variants();
   test_gelu();
   test_add();
   test_causal_conv();

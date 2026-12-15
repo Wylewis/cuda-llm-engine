@@ -17,6 +17,7 @@
 namespace {
 
 struct Row {
+  std::string variant;
   int layers;
   double megabytes;
   double step_us;
@@ -57,50 +58,65 @@ int main(int argc, char** argv) {
   for (const int layers : layer_counts) {
     config.n_layers = layers;
     const engine::Weights weights = engine::random_weights(config, 2026);
-    const engine::CpuEngine engine(weights);
     const std::vector<engine::Token> tokens =
         bench::sample_tokens(config.context, config.vocab_size, 7);
     const std::string params = "layers=" + std::to_string(layers);
-
-    bench::DecodeStep step(engine, tokens, context);
-    const bench::Stats whole = bench::measure_cpu(options, [&] {
-      step.run();
-    });
-
-    // Lo que un paso hace fuera de las capas: el embedding, el LayerNorm
-    // final y los logits. Se mide aparte para restarlo.
     const int d = config.d_model;
-    std::vector<float> x(static_cast<std::size_t>(d));
-    std::vector<float> normed(static_cast<std::size_t>(d));
-    std::vector<float> logits(static_cast<std::size_t>(config.vocab_size));
-    const bench::Stats fixed = bench::measure_cpu(options, [&] {
-      engine::cpu::embed(
-          tokens.data(), context, weights.tok_emb(), weights.pos_emb(), x.data(), 1, d);
-      engine::cpu::layer_norm(
-          x.data(), weights.ln_f_weight(), weights.ln_f_bias(), normed.data(), 1, d);
-      engine::cpu::linear(
-          normed.data(), weights.tok_emb(), nullptr, logits.data(), 1, d, config.vocab_size);
-    });
+    const int vocab = config.vocab_size;
+    std::vector<float> tok_emb_t(static_cast<std::size_t>(vocab) * d);
+    engine::cpu::transpose(weights.tok_emb(), tok_emb_t.data(), vocab, d);
 
-    report.add("cpu_seq", params, whole);
-    report.add("cpu_seq_outside_layers", params, fixed);
-    const bench::Stats layer = per_layer(whole, fixed.median_us, layers);
-    report.add("cpu_seq_per_layer", params, layer);
-    rows.push_back(
-        {layers,
-         static_cast<double>(engine::Weights::parameter_count(config)) * sizeof(float) / 1e6,
-         whole.median_us,
-         layer.median_us});
+    for (const bench::EngineKind& kind : bench::ENGINE_KINDS) {
+      const std::string variant = kind.variant;
+      const bool fast = kind.linear == engine::LinearKernel::Fast;
+      const engine::CpuEngine engine(weights, kind.linear);
+      bench::DecodeStep step(engine, tokens, context);
+      const bench::Stats whole = bench::measure_cpu(options, [&] {
+        step.run();
+      });
+
+      // Lo que un paso hace fuera de las capas: el embedding, el LayerNorm
+      // final y los logits. Se mide aparte para restarlo.
+      std::vector<float> x(static_cast<std::size_t>(d));
+      std::vector<float> normed(static_cast<std::size_t>(d));
+      std::vector<float> logits(static_cast<std::size_t>(vocab));
+      const bench::Stats fixed = bench::measure_cpu(options, [&] {
+        engine::cpu::embed(
+            tokens.data(), context, weights.tok_emb(), weights.pos_emb(), x.data(), 1, d);
+        engine::cpu::layer_norm(
+            x.data(), weights.ln_f_weight(), weights.ln_f_bias(), normed.data(), 1, d);
+        if (fast) {
+          engine::cpu::linear_axpy_blocked(
+              normed.data(), tok_emb_t.data(), nullptr, logits.data(), 1, d, vocab);
+        } else {
+          engine::cpu::linear(
+              normed.data(), weights.tok_emb(), nullptr, logits.data(), 1, d, vocab);
+        }
+      });
+
+      report.add(variant, params, whole);
+      report.add(variant + "_outside_layers", params, fixed);
+      const bench::Stats layer = per_layer(whole, fixed.median_us, layers);
+      report.add(variant + "_per_layer", params, layer);
+      rows.push_back(
+          {variant,
+           layers,
+           static_cast<double>(engine::Weights::parameter_count(config)) * sizeof(float) / 1e6,
+           whole.median_us,
+           layer.median_us});
+    }
   }
 
-  std::printf("\nmedianas, con %d tokens de contexto\n%8s %12s %14s %14s\n",
+  std::printf("\nmedianas, con %d tokens de contexto\n%-10s %8s %12s %14s %14s\n",
               context,
+              "version",
               "capas",
               "pesos, MB",
               "ms por paso",
               "ms por capa");
   for (const Row& row : rows) {
-    std::printf("%8d %12.1f %14.3f %14.4f\n",
+    std::printf("%-10s %8d %12.1f %14.3f %14.4f\n",
+                row.variant.c_str(),
                 row.layers,
                 row.megabytes,
                 row.step_us / 1e3,

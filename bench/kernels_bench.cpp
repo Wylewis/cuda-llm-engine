@@ -2,6 +2,8 @@
 // usa el modelo, y que parte de un prefill y de un paso de decode se lleva
 // cada una. Las operaciones trabajan sobre los pesos de la primera capa y
 // sobre datos que salen de ellos, para que los valores sean los de verdad.
+// Las capas lineales se miden en sus dos formas: cpu_seq es la directa y
+// cpu_opt, la rapida que usa el motor con LinearKernel::Fast.
 
 #include <cstddef>
 #include <cstdio>
@@ -75,6 +77,7 @@ int main(int argc, char** argv) {
   const engine::Config& config = weights.config();
   const engine::LayerWeights& layer = weights.layer(0);
   const engine::CpuEngine engine(weights);
+  const engine::CpuEngine fast_engine(weights, engine::LinearKernel::Fast);
 
   const int d = config.d_model;
   const int vocab = config.vocab_size;
@@ -128,6 +131,17 @@ int main(int argc, char** argv) {
   cpu::gelu(activated.data(), activated.size());
   cpu::layer_norm(x.data(), layer.ln1_weight, layer.ln1_bias, normed.data(), max_rows, d);
 
+  const auto transposed = [](const float* matrix, int rows, int cols) {
+    std::vector<float> result(static_cast<std::size_t>(rows) * cols);
+    cpu::transpose(matrix, result.data(), rows, cols);
+    return result;
+  };
+  const std::vector<float> qkv_t = transposed(layer.qkv_weight, 3 * d, d);
+  const std::vector<float> proj_t = transposed(layer.proj_weight, d, d);
+  const std::vector<float> fc1_t = transposed(layer.fc1_weight, 4 * d, d);
+  const std::vector<float> fc2_t = transposed(layer.fc2_weight, d, 4 * d);
+  const std::vector<float> tok_emb_t = transposed(weights.tok_emb(), vocab, d);
+
   bench::Report report("kernels",
                        "cuanto tarda cada operacion del motor, con los tamanos del modelo",
                        options,
@@ -135,6 +149,7 @@ int main(int argc, char** argv) {
   bench::describe_model(config);
 
   Medians medians;
+  Medians fast_medians;
   for (const int rows : row_counts) {
     const std::size_t row_cells = static_cast<std::size_t>(rows) * d;
     const std::vector<std::pair<std::string, std::function<void()>>> kernels = {
@@ -230,27 +245,78 @@ int main(int argc, char** argv) {
       report.add("cpu_seq", "kernel=" + name + " rows=" + std::to_string(rows), stats);
       medians[{name, rows}] = stats.median_us;
     }
+
+    // Las mismas capas lineales en su forma rapida.
+    const std::vector<std::pair<std::string, std::function<void()>>> fast_kernels = {
+        {"linear_qkv",
+         [&] {
+           cpu::linear_axpy_blocked(
+               normed.data(), qkv_t.data(), layer.qkv_bias, out.data(), rows, d, 3 * d);
+         }},
+        {"linear_proj",
+         [&] {
+           cpu::linear_axpy_blocked(
+               mixed.data(), proj_t.data(), layer.proj_bias, out.data(), rows, d, d);
+         }},
+        {"linear_fc1",
+         [&] {
+           cpu::linear_axpy_blocked(
+               normed.data(), fc1_t.data(), layer.fc1_bias, out.data(), rows, d, 4 * d);
+         }},
+        {"linear_fc2",
+         [&] {
+           cpu::linear_axpy_blocked(
+               activated.data(), fc2_t.data(), layer.fc2_bias, out.data(), rows, 4 * d, d);
+         }},
+        {"linear_logits",
+         [&] {
+           cpu::linear_axpy_blocked(
+               normed.data(), tok_emb_t.data(), nullptr, logits.data(), rows, d, vocab);
+         }},
+    };
+    for (const auto& [name, run] : fast_kernels) {
+      const bench::Stats stats = bench::measure_cpu(options, run);
+      report.add("cpu_opt", "kernel=" + name + " rows=" + std::to_string(rows), stats);
+      fast_medians[{name, rows}] = stats.median_us;
+    }
+  }
+  // Para cpu_opt, todo igual que en cpu_seq salvo las capas lineales.
+  Medians opt_medians = medians;
+  for (const auto& [key, median] : fast_medians) {
+    opt_medians[key] = median;
   }
 
   // El modelo entero, para comparar con la suma de sus operaciones.
-  engine::Cache cache = engine.new_cache();
-  const bench::Stats prefill = bench::measure_cpu(options, [&] {
-    bench::reset(cache);
-    engine.prefill(tokens.data(), max_rows, cache);
-  });
-  report.add("cpu_seq", "kernel=model_prefill rows=" + std::to_string(max_rows), prefill);
-  bench::DecodeStep step(engine, tokens, max_rows - 1);
-  const bench::Stats decode = bench::measure_cpu(options, [&] {
-    step.run();
-  });
-  report.add("cpu_seq", "kernel=model_decode_step rows=" + std::to_string(max_rows), decode);
+  const std::string whole_rows = " rows=" + std::to_string(max_rows);
+  double prefill_us[2] = {0.0, 0.0};
+  double decode_us[2] = {0.0, 0.0};
+  int index = 0;
+  for (const bench::EngineKind& kind : bench::ENGINE_KINDS) {
+    const engine::CpuEngine& whole =
+        kind.linear == engine::LinearKernel::Fast ? fast_engine : engine;
+    engine::Cache cache = whole.new_cache();
+    const bench::Stats prefill = bench::measure_cpu(options, [&] {
+      bench::reset(cache);
+      whole.prefill(tokens.data(), max_rows, cache);
+    });
+    report.add(kind.variant, "kernel=model_prefill" + whole_rows, prefill);
+    bench::DecodeStep step(whole, tokens, max_rows - 1);
+    const bench::Stats decode = bench::measure_cpu(options, [&] {
+      step.run();
+    });
+    report.add(kind.variant, "kernel=model_decode_step" + whole_rows, decode);
+    prefill_us[index] = prefill.median_us;
+    decode_us[index] = decode.median_us;
+    ++index;
+  }
 
-  std::printf("\ncapas lineales con %d filas, medianas\n%-16s %10s %10s %12s\n",
+  std::printf("\ncapas lineales con %d filas, medianas, en GFLOP/s\n%-16s %10s %10s %10s %10s\n",
               max_rows,
               "operacion",
               "entrada",
               "salida",
-              "GFLOP/s");
+              "cpu_seq",
+              "cpu_opt");
   const std::vector<std::pair<std::string, std::pair<int, int>>> linears = {
       {"linear_qkv", {d, 3 * d}},
       {"linear_proj", {d, d}},
@@ -260,49 +326,50 @@ int main(int argc, char** argv) {
   };
   for (const auto& [name, shape] : linears) {
     const double flops = 2.0 * max_rows * shape.first * shape.second;
-    std::printf("%-16s %10d %10d %12.2f\n",
+    std::printf("%-16s %10d %10d %10.2f %10.2f\n",
                 name.c_str(),
                 shape.first,
                 shape.second,
-                flops / medians.at({name, max_rows}) / 1e3);
+                flops / medians.at({name, max_rows}) / 1e3,
+                flops / opt_medians.at({name, max_rows}) / 1e3);
   }
 
-  const std::string prefill_title = "prefill de " + std::to_string(max_rows) + " tokens";
-  print_breakdown(prefill_title.c_str(),
-                  {{"embed", max_rows, 0, 1},
-                   {"layer_norm", max_rows, 3, 0},
-                   {"causal_conv", max_rows, 1, 0},
-                   {"linear_qkv", max_rows, 1, 0},
-                   {"store_kv", max_rows, 1, 0},
-                   {"attention", max_rows, 1, 0},
-                   {"linear_proj", max_rows, 1, 0},
-                   {"linear_fc1", max_rows, 1, 0},
-                   {"gelu", max_rows, 1, 0},
-                   {"linear_fc2", max_rows, 1, 0},
-                   {"add", max_rows, 3, 0},
-                   {"layer_norm", 1, 0, 1},
-                   {"linear_logits", 1, 0, 1}},
-                  medians,
-                  config.n_layers,
-                  prefill.median_us);
-  const std::string decode_title =
-      "paso de decode con " + std::to_string(max_rows - 1) + " tokens de contexto";
-  print_breakdown(decode_title.c_str(),
-                  {{"embed", 1, 0, 1},
-                   {"layer_norm", 1, 3, 1},
-                   {"causal_conv", 1, 1, 0},
-                   {"linear_qkv", 1, 1, 0},
-                   {"store_kv", 1, 1, 0},
-                   {"attention_step", max_rows, 1, 0},
-                   {"linear_proj", 1, 1, 0},
-                   {"linear_fc1", 1, 1, 0},
-                   {"gelu", 1, 1, 0},
-                   {"linear_fc2", 1, 1, 0},
-                   {"add", 1, 3, 0},
-                   {"linear_logits", 1, 0, 1}},
-                  medians,
-                  config.n_layers,
-                  decode.median_us);
+  const std::vector<Use> prefill_uses = {{"embed", max_rows, 0, 1},
+                                         {"layer_norm", max_rows, 3, 0},
+                                         {"causal_conv", max_rows, 1, 0},
+                                         {"linear_qkv", max_rows, 1, 0},
+                                         {"store_kv", max_rows, 1, 0},
+                                         {"attention", max_rows, 1, 0},
+                                         {"linear_proj", max_rows, 1, 0},
+                                         {"linear_fc1", max_rows, 1, 0},
+                                         {"gelu", max_rows, 1, 0},
+                                         {"linear_fc2", max_rows, 1, 0},
+                                         {"add", max_rows, 3, 0},
+                                         {"layer_norm", 1, 0, 1},
+                                         {"linear_logits", 1, 0, 1}};
+  const std::vector<Use> decode_uses = {{"embed", 1, 0, 1},
+                                        {"layer_norm", 1, 3, 1},
+                                        {"causal_conv", 1, 1, 0},
+                                        {"linear_qkv", 1, 1, 0},
+                                        {"store_kv", 1, 1, 0},
+                                        {"attention_step", max_rows, 1, 0},
+                                        {"linear_proj", 1, 1, 0},
+                                        {"linear_fc1", 1, 1, 0},
+                                        {"gelu", 1, 1, 0},
+                                        {"linear_fc2", 1, 1, 0},
+                                        {"add", 1, 3, 0},
+                                        {"linear_logits", 1, 0, 1}};
+  index = 0;
+  for (const bench::EngineKind& kind : bench::ENGINE_KINDS) {
+    const Medians& used = kind.linear == engine::LinearKernel::Fast ? opt_medians : medians;
+    const std::string prefill_title =
+        std::string(kind.variant) + ": prefill de " + std::to_string(max_rows) + " tokens";
+    print_breakdown(prefill_title.c_str(), prefill_uses, used, config.n_layers, prefill_us[index]);
+    const std::string decode_title = std::string(kind.variant) + ": paso de decode con " +
+                                     std::to_string(max_rows - 1) + " tokens de contexto";
+    print_breakdown(decode_title.c_str(), decode_uses, used, config.n_layers, decode_us[index]);
+    ++index;
+  }
   if (options.quick) {
     std::printf("aviso: --quick usa un modelo minimo con pesos al azar, no el entrenado\n");
   }

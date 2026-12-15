@@ -131,10 +131,16 @@ void check_model(const std::string& model) {
               config.context,
               config.conv_width,
               config.window);
-  std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
-  const engine::CpuEngine engine(weights);
-  for (const test::Json& entry : reference.at("entries").items) {
-    check_entry(engine, entry);
+  // Con las dos formas de hacer las capas lineales.
+  for (const engine::LinearKernel linear :
+       {engine::LinearKernel::Reference, engine::LinearKernel::Fast}) {
+    std::printf("  capas lineales: %s\n",
+                linear == engine::LinearKernel::Fast ? "rapidas" : "de referencia");
+    std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
+    const engine::CpuEngine engine(weights, linear);
+    for (const test::Json& entry : reference.at("entries").items) {
+      check_entry(engine, entry);
+    }
   }
 }
 

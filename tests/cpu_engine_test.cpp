@@ -18,6 +18,7 @@ namespace {
 using engine::Cache;
 using engine::Config;
 using engine::CpuEngine;
+using engine::LinearKernel;
 using engine::Token;
 using engine::Weights;
 
@@ -123,6 +124,35 @@ void test_cache_matches_forward() {
     engine.prefill(tokens.data(), 2, cache);
     engine.prefill(tokens.data() + 2, 5, cache);
     EXPECT_TRUE(engine.prefill(tokens.data() + 7, 3, cache) == row_of(full, 9, config.vocab_size));
+  }
+}
+
+void test_fast_linear_gives_the_same_logits() {
+  // Con las capas lineales rapidas el motor da los mismos numeros, bit a bit:
+  // en el forward, en el prefill por partes, en el decode y al generar.
+  for (const Config& config : configs()) {
+    const Weights weights = engine::random_weights(config, 19);
+    const CpuEngine reference(weights);
+    const CpuEngine fast(weights, LinearKernel::Fast);
+    const int count = config.context;
+    const std::vector<Token> tokens = sample_tokens(count, config.vocab_size, 20);
+
+    const std::vector<float> expected = reference.forward(tokens.data(), count);
+    EXPECT_TRUE(fast.forward(tokens.data(), count) == expected);
+    // Largos que no son multiplos de 4, para pasar por las filas sueltas.
+    for (const int length : {1, 2, 3, 5, 6, 7}) {
+      EXPECT_TRUE(fast.forward(tokens.data(), length) == reference.forward(tokens.data(), length));
+    }
+
+    Cache cache = fast.new_cache();
+    EXPECT_TRUE(fast.prefill(tokens.data(), 5, cache) == row_of(expected, 4, config.vocab_size));
+    for (int p = 5; p < count; ++p) {
+      EXPECT_TRUE(fast.decode_step(tokens[static_cast<std::size_t>(p)], cache) ==
+                  row_of(expected, p, config.vocab_size));
+    }
+
+    EXPECT_TRUE(fast.generate_greedy(tokens.data(), 3, 6) ==
+                reference.generate_greedy(tokens.data(), 3, 6));
   }
 }
 
@@ -280,6 +310,7 @@ void test_rejects_invalid_input() {
 int main() {
   test_forward_shape();
   test_cache_matches_forward();
+  test_fast_linear_gives_the_same_logits();
   test_forward_is_causal();
   test_window();
   test_generate_greedy();

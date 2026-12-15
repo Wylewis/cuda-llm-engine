@@ -1238,3 +1238,377 @@ Límites:
   empieza a pesar como preveo.
 - Buscar la mitad que falta: medir un modelo de una capa con las operaciones en el mismo orden
   que el motor.
+
+## 9. Cuánto se aceleran las capas lineales en un hilo
+
+- **Fecha:** 2026-12-14
+- **Benchmarks:** `linear_bench`, `prefill_bench`, `decode_bench`, `kernels_bench` y
+  `decode_layers_bench`
+- **Máquina:** `rtx3060ti`, solo su CPU
+- **Datos:** [`linear.csv`](../results/rtx3060ti/linear.csv),
+  [`prefill_opt.csv`](../results/rtx3060ti/prefill_opt.csv),
+  [`decode_opt.csv`](../results/rtx3060ti/decode_opt.csv),
+  [`kernels_opt.csv`](../results/rtx3060ti/kernels_opt.csv) y
+  [`decode_layers_opt.csv`](../results/rtx3060ti/decode_layers_opt.csv), en `results/rtx3060ti/`
+- **Figuras:** [`linear.png`](../results/rtx3060ti/linear.png),
+  [`linear_speedup.png`](../results/rtx3060ti/linear_speedup.png),
+  [`prefill_opt.png`](../results/rtx3060ti/prefill_opt.png),
+  [`prefill_opt_speedup.png`](../results/rtx3060ti/prefill_opt_speedup.png),
+  [`decode_opt.png`](../results/rtx3060ti/decode_opt.png) y
+  [`decode_layers_opt.png`](../results/rtx3060ti/decode_layers_opt.png)
+
+### Pregunta
+
+Las capas lineales son más del 92 % del tiempo del motor y corren a 3,1 GFLOP/s. ¿Cuánto más
+rápido puede ir el producto de una matriz por un vector en un solo hilo, sin cambiar las
+opciones del compilador? ¿Cuánto acelera eso al motor entero? ¿Y pasa a mandar la memoria,
+como preveía la entrada 8?
+
+Antes de repartir el trabajo entre hilos o llevarlo a la GPU conviene saber cuánto da un hilo
+bien usado: es contra eso que se mide todo lo demás.
+
+### Qué esperaba
+
+Escrito antes de medir ninguna variante, en ninguna máquina. Las variantes:
+
+- **`reference`:** la de hoy. Cada salida es un producto escalar que suma sobre un solo
+  acumulador. Medida en la entrada 7: 3,1 GFLOP/s.
+- **`unrolled`:** el mismo producto escalar repartido en 8 acumuladores, para que una suma no
+  tenga que esperar a la anterior. Espero entre 2 y 3 veces más rápido, de 6 a 9 GFLOP/s, y
+  hasta 5 veces si el compilador junta los acumuladores en registros vectoriales. Cambia el
+  orden de las sumas, así que el resultado difiere de `reference` en los últimos dígitos:
+  alrededor de 10⁻⁶ relativo.
+- **`axpy`:** en vez de terminar una salida y pasar a la siguiente, toma una entrada por vez y
+  la suma, multiplicada por su columna de pesos, a todas las salidas. Necesita la matriz
+  traspuesta. El lazo interno ya no acumula sobre un escalar y el compilador lo puede
+  vectorizar de a 4 `float`. Espero entre 4 y 6 veces más rápido que `reference`, de 12 a 19
+  GFLOP/s, con una fila y la matriz en la caché. Cada salida recibe las mismas sumas en el
+  mismo orden, así que el resultado tiene que ser idéntico bit a bit.
+- **`axpy_blocked`:** lo mismo de a 4 filas por pasada, para que cada peso que se trae de la
+  memoria se use 4 veces. Con una fila es igual a `axpy`. Con 256 filas espero entre 6 y 10
+  veces más rápido que `reference`, de 19 a 31 GFLOP/s. También idéntico bit a bit.
+
+Y con la mejor variante puesta en el motor:
+
+- **Decode.** Si las capas lineales van 5 veces más rápido, lo que hoy son 3,54 ms por token
+  bajaría a 0,9 ms solo por el cálculo. Pero cada token recorre 20 MB de pesos, y traerlos de
+  la memoria cuesta alrededor de 1 ms. Espero entre 1,0 y 1,6 ms por token: de 2,2 a 3,5 veces
+  más rápido.
+- **Prefill.** Ahí los pesos se reutilizan entre filas. Espero que un prefill de 256 tokens
+  baje de 920 ms a entre 150 y 250 ms: de 3,7 a 6 veces más rápido. Y que por primera vez el
+  prefill sea más barato por token que el decode.
+- **La memoria.** En la entrada 8 el tiempo por capa subía 4,5 % cuando los pesos dejaban de
+  entrar en la caché. Con las capas lineales rápidas espero que esa subida sea de 30 % o más.
+- **La atención.** Su tiempo no cambia, así que su parte crece: de 6,8 % del decode con 255
+  tokens de contexto a entre 15 y 20 %.
+
+### Qué se compara
+
+Cuatro formas de escribir la misma capa lineal, en un hilo y compiladas con las mismas opciones
+(`-O3`, sin `-march=native`):
+
+| Variante | Cómo recorre la matriz | Resultado |
+|---|---|---|
+| `reference` | Una salida por vez: un producto escalar sobre un acumulador | El de referencia |
+| `unrolled` | Una salida por vez, con 8 acumuladores | Suma en otro orden |
+| `axpy` | Una entrada por vez sobre todas las salidas, con la matriz traspuesta | Idéntico |
+| `axpy_blocked` | Como `axpy`, de a 4 filas por pasada sobre los pesos | Idéntico |
+
+Cada una con las cuatro formas de matriz del modelo, sobre los pesos de la primera capa del
+modelo entrenado, y con 1, 4, 16, 64 y 256 filas:
+
+| Capa | Entradas | Salidas | Pesos |
+|---|---:|---:|---:|
+| `qkv` | 256 | 768 | 0,75 MB |
+| `proj` | 256 | 256 | 0,25 MB |
+| `fc1` | 256 | 1 024 | 1 MB |
+| `fc2` | 1 024 | 256 | 1 MB |
+
+Después, el motor entero con las capas lineales de las dos formas:
+
+- **`cpu_seq`:** el de las entradas 6, 7 y 8, con `reference`.
+- **`cpu_opt`:** con `axpy_blocked`. Las matrices se trasponen una sola vez, al construir el
+  motor.
+
+Con los dos se repiten las mediciones de esas entradas: prefill, paso de decode, cada operación
+por separado y el tiempo por capa según la cantidad de capas.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento, con `std::chrono::steady_clock`. Son dos
+corridas completas con la máquina en reposo; los archivos versionados son los de la segunda,
+como en las entradas 6 a 8. Las series `cpu_seq` se vuelven a medir aquí, en la misma corrida
+que las `cpu_opt`, y por eso estos datos van en archivos nuevos y no pisan los de esas
+entradas.
+
+En la misma corrida cada benchmark comprueba que no cambió el resultado: `axpy` y
+`axpy_blocked` tienen que dar la salida de `reference` bit a bit, `unrolled` con una diferencia
+de menos de 10⁻⁴ relativa, y el motor rápido, los mismos logits que el de referencia.
+
+```
+./build/linear_bench --csv results/rtx3060ti/linear.csv
+./build/prefill_bench --csv results/rtx3060ti/prefill_opt.csv
+./build/decode_bench --csv results/rtx3060ti/decode_opt.csv
+./build/kernels_bench --csv results/rtx3060ti/kernels_opt.csv
+./build/decode_layers_bench --csv results/rtx3060ti/decode_layers_opt.csv
+```
+
+Hubo tres tandas y solo vale la última:
+
+1. **Descartada.** La PC llevaba dos minutos encendida y tenía un juego abierto. Las dos
+   corridas no coincidían entre sí: el prefill de 1 token dio 1,16 ms en una y 2,77 en la otra.
+2. **Válida, pero con otro ejecutable.** Con la máquina en reposo las corridas coincidieron,
+   y apareció algo que no esperaba: la misma función medía distinto en dos benchmarks. Lo
+   cuento abajo, en «Un lazo que cruza un límite de 64 bytes». De esa tanda uso solo los
+   números de esa sección.
+3. **La versionada.** Con la opción de compilación que salió de ese hallazgo.
+
+Desde la segunda tanda, antes de medir se comprueba que no haya ningún juego abierto, que la
+CPU esté por debajo de 3 % de uso y que hayan pasado más de 20 minutos desde el arranque.
+
+### Resultado
+
+#### La capa lineal sola
+
+En GFLOP/s, contando una multiplicación y una suma por peso:
+
+| Variante | `qkv` | `proj` | `fc1` | `fc2` | Veces más rápida que `reference` |
+|---|---:|---:|---:|---:|---|
+| `reference`, 1 fila | 3,13 | 3,13 | 3,13 | 2,85 | |
+| `unrolled`, 1 fila | 4,93 | 4,99 | 4,96 | 5,00 | de 1,57 a 1,75 |
+| `axpy`, 1 fila | 19,89 | 20,64 | 20,02 | 20,67 | de 6,35 a 7,25 |
+| `axpy_blocked`, 1 fila | 19,67 | 20,61 | 20,09 | 20,43 | de 6,28 a 7,16 |
+| `axpy`, 256 filas | 19,61 | 20,70 | 19,97 | 20,59 | de 6,28 a 7,20 |
+| `axpy_blocked`, 4 filas | 24,84 | 24,82 | 24,81 | 24,67 | de 7,95 a 8,65 |
+| `axpy_blocked`, 256 filas | 24,98 | 24,72 | 24,69 | 24,65 | de 7,87 a 8,63 |
+
+`reference` y `unrolled` dan lo mismo con cualquier cantidad de filas. Por peso son 0,64 ns en
+`reference` (0,70 en `fc2`), 0,40 en `unrolled`, 0,10 en `axpy` y 0,081 en `axpy_blocked`.
+
+![Tiempo de una capa lineal de 256 a 1024 según cómo se escriba el producto](../results/rtx3060ti/linear.png)
+
+![Cuántas veces más rápida que la forma directa es cada forma de la capa lineal](../results/rtx3060ti/linear_speedup.png)
+
+`axpy` y `axpy_blocked` dan la salida de `reference` bit a bit en los 20 casos. `unrolled`
+difiere como mucho en 1,3 · 10⁻⁶ del mayor valor de la salida.
+
+Dispersión: el rango entre cuartiles es de 0,7 % de la mediana en la fila típica y de 2,3 % en
+la peor. Entre las dos corridas las medianas cambiaron 0,5 % en la fila típica; la peor,
+`axpy_blocked` con `proj` y 64 filas, cambió 6,9 %.
+
+#### El motor entero
+
+Prefill, según el largo del prompt:
+
+| Tokens | `cpu_seq` | `cpu_opt` | Veces más rápido | `cpu_opt` por token | `cpu_opt`, otra corrida |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3,49 ms | 1,24 ms | 2,82 | 1,238 ms | 1,20 ms |
+| 8 | 26,82 ms | 4,03 ms | 6,66 | 0,504 ms | 3,97 ms |
+| 32 | 106,5 ms | 17,27 ms | 6,17 | 0,540 ms | 16,49 ms |
+| 64 | 213,1 ms | 37,58 ms | 5,67 | 0,587 ms | 36,69 ms |
+| 128 | 434,0 ms | 83,11 ms | 5,22 | 0,649 ms | 82,96 ms |
+| 256 | 887,2 ms | 189,5 ms | 4,68 | 0,740 ms | 188,8 ms |
+
+![Tiempo del prefill con las capas lineales directas y con las rápidas](../results/rtx3060ti/prefill_opt.png)
+
+![Cuántas veces más rápido es el prefill con las capas lineales rápidas](../results/rtx3060ti/prefill_opt_speedup.png)
+
+Un paso de decode con KV cache, según los tokens que ya hay en el contexto:
+
+| Contexto | `cpu_seq` | `cpu_opt` | Veces más rápido | `cpu_opt`, otra corrida | `cpu_opt` con ventana de 64 |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 3,518 ms | 1,305 ms | 2,70 | 1,249 ms | 1,242 ms |
+| 8 | 3,595 ms | 1,305 ms | 2,75 | 1,206 ms | 1,277 ms |
+| 32 | 3,567 ms | 1,295 ms | 2,75 | 1,288 ms | 1,350 ms |
+| 64 | 3,626 ms | 1,334 ms | 2,72 | 1,402 ms | 1,362 ms |
+| 128 | 3,723 ms | 1,542 ms | 2,42 | 1,484 ms | 1,339 ms |
+| 255 | 3,921 ms | 1,688 ms | 2,32 | 1,690 ms | 1,358 ms |
+
+![Tiempo de un paso de decode con KV cache, con las capas lineales directas y con las rápidas](../results/rtx3060ti/decode_opt.png)
+
+Sin el cache, recalcular la secuencia con 255 tokens de contexto tarda 885,5 ms con `cpu_seq`
+y 190,0 ms con `cpu_opt`. El cache hace el paso 226 veces más rápido en el primero y 113 veces
+en el segundo.
+
+Dispersión: en el decode el rango entre cuartiles de `cpu_seq` es de 1,2 % en la fila típica y
+el de `cpu_opt`, de 2,9 %, con 6,7 % en la peor. En el prefill, de 0,6 a 1,3 % y de 2,1 a
+4,4 %. Entre las dos corridas el decode de `cpu_seq` cambió 0,3 % en la fila típica y 1,5 % en
+la peor; el de `cpu_opt`, 2,0 % y 7,5 %. El motor rápido mide con más ruido que el de
+referencia.
+
+La línea base repite la de la entrada 6 solo en parte: el decode de `cpu_seq` queda a 1,6 % o
+menos de lo versionado ahí, pero el prefill sale entre 3,5 y 4,9 % más rápido. Esa entrada ya
+había visto que el prefill se movía entre 3 y 5 % de una corrida a otra.
+
+#### En qué se va el tiempo ahora
+
+Con el motor rápido, cada operación medida sola y multiplicada por las veces que se usa:
+
+| Operación | Prefill de 256 tokens | Parte | Decode con 255 de contexto | Parte |
+|---|---:|---:|---:|---:|
+| Capas lineales, las cuatro de cada capa | 97,3 ms | 69,1 % | 0,467 ms | 60,5 % |
+| Atención | 30,9 ms | 21,9 % | 0,241 ms | 31,2 % |
+| GELU | 10,1 ms | 7,2 % | 0,028 ms | 3,7 % |
+| Logits, de 256 a 1024 | 0,03 ms | 0,0 % | 0,026 ms | 3,4 % |
+| LayerNorm | 1,9 ms | 1,4 % | 0,008 ms | 1,0 % |
+| Convolución, sumas, embeddings y guardar claves y valores | 0,6 ms | 0,4 % | 0,002 ms | 0,3 % |
+| **Suma** | **140,9 ms** | | **0,772 ms** | |
+| El modelo entero, medido | 189,1 ms | | 1,703 ms | |
+
+La suma queda 25,5 % por debajo del prefill medido entero y 54,6 % por debajo del paso de
+decode. En la otra corrida, 25,6 % y 55,0 %. Con `cpu_seq`, en esta misma corrida, queda 5,6 %
+y 8,9 % por debajo, como en la entrada 7.
+
+En tiempo, lo que no está en ninguna operación medida sola es:
+
+| | `cpu_seq` | `cpu_opt` |
+|---|---:|---:|
+| Prefill de 256 tokens | 49,6 ms | 48,2 ms |
+| Paso de decode con 255 de contexto | 0,347 ms | 0,930 ms |
+
+#### El tiempo por capa según cuántos pesos hay
+
+El experimento de la entrada 8, con las dos formas: un paso de decode con 8 tokens de contexto
+en modelos de pesos al azar que solo cambian en la cantidad de capas.
+
+| Capas | Pesos | `cpu_seq`, por capa | `cpu_opt`, por capa | `cpu_opt`, otra corrida | Veces más rápido |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 4,5 MB | 0,539 ms | 0,088 ms | 0,087 ms | 6,11 |
+| 2 | 7,6 MB | 0,529 ms | 0,095 ms | 0,095 ms | 5,57 |
+| 4 | 14,0 MB | 0,539 ms | 0,162 ms | 0,159 ms | 3,34 |
+| 6 | 20,3 MB | 0,552 ms | 0,230 ms | 0,220 ms | 2,40 |
+| 8 | 26,6 MB | 0,556 ms | 0,252 ms | 0,246 ms | 2,21 |
+| 12 | 39,3 MB | 0,555 ms | 0,243 ms | 0,235 ms | 2,28 |
+| 16 | 52,0 MB | 0,556 ms | 0,234 ms | 0,229 ms | 2,37 |
+
+![Tiempo por capa de un paso de decode según la cantidad de capas, con las dos formas de la capa lineal](../results/rtx3060ti/decode_layers_opt.png)
+
+Lo que se hace fuera de las capas tarda 0,168 ms con `cpu_seq` y 0,027 ms con `cpu_opt`. El
+rango entre cuartiles no pasa de 2,8 %, salvo con 4 capas en `cpu_opt`: 4,1 % en esta corrida
+y 7,7 % en la otra. En la segunda tanda ese mismo punto dio 0,221 ms en una corrida, con 24 %
+de rango, y 0,156 en la otra.
+
+#### Un lazo que cruza un límite de 64 bytes
+
+En la segunda tanda `kernels_bench` y `linear_bench` midieron la misma función, `linear_axpy`
+con una fila, sobre las mismas matrices, y no coincidieron:
+
+| Capa | En `linear_bench` | En `kernels_bench` | Diferencia |
+|---|---:|---:|---:|
+| `qkv` | 20,2 µs | 25,9 µs | +28 % |
+| `proj` | 6,4 µs | 10,0 µs | +57 % |
+| `fc1` | 26,6 µs | 34,0 µs | +28 % |
+| `fc2` | 25,5 µs | 39,9 µs | +56 % |
+
+Con 4 filas o más, que usan otro lazo, sí coincidían. Antes de encontrar la causa descarté
+otras tres con un programa aparte:
+
+- **Los datos.** Con entradas al azar o con las activaciones reales del modelo, una fila de
+  `qkv` tarda entre 19,7 y 19,8 µs. En pesos y activaciones no hay ningún valor denormal.
+- **En qué buffer están los datos.** Copiar las activaciones al buffer de las entradas al azar,
+  o al revés, no cambia nada.
+- **La distancia entre la salida y los pesos.** Barrí esa distancia módulo 4096 bytes: el
+  tiempo sube como mucho 16 %, cuando es de 16 bytes, y menos de 7 % en las demás.
+
+La causa es dónde queda el código. El lazo interno de `linear_axpy` ocupa 27 bytes. Al agregar
+unas líneas a `linear_bench`, sin tocar el kernel, pasó de 20 a 15,3 GFLOP/s. En ese
+ejecutable, y en el de `kernels_bench`, el lazo empezaba en el byte 48 de un bloque de 64 y
+cruzaba al siguiente. Compilando con `-falign-loops=64` el lazo empieza en el byte 0 en los dos
+y los dos miden lo mismo:
+
+| | `axpy` con 1 fila, en `linear_bench` | `qkv`, 1 fila, en `kernels_bench` |
+|---|---:|---:|
+| Opciones de antes, lazo en el byte 48 | de 15,3 a 15,5 GFLOP/s | 25,7 µs |
+| Con `-falign-loops=64`, lazo en el byte 0 | de 19,9 a 20,6 GFLOP/s | 21,2 µs |
+
+`reference`, `unrolled` y `axpy_blocked` con 256 filas no cambiaron con la opción. El paso de
+decode del modelo entero tampoco: 1,78 ms sin ella y 1,71 con ella, dentro del ruido.
+
+La opción quedó fija para todo el proyecto en `CMakeLists.txt`, y la tanda versionada se midió
+con ella. En esa tanda los dos benchmarks coinciden a menos de 1,5 % en las cuatro capas.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| `unrolled` | de 2 a 3 veces, hasta 5 | 1,6 veces; 1,75 en `fc2` |
+| Diferencia de `unrolled` con `reference` | alrededor de 10⁻⁶ relativo | 1,3 · 10⁻⁶ |
+| `axpy` con una fila | de 4 a 6 veces, de 12 a 19 GFLOP/s | de 6,35 a 7,25 veces, de 19,9 a 20,7 GFLOP/s |
+| `axpy_blocked` con 256 filas | de 6 a 10 veces, de 19 a 31 GFLOP/s | de 7,87 a 8,63 veces, de 24,65 a 24,98 GFLOP/s |
+| `axpy` idéntico bit a bit | Sí | Sí en la PC; en la Mac, solo con una opción nueva |
+| Paso de decode | de 1,0 a 1,6 ms, de 2,2 a 3,5 veces | de 1,30 a 1,69 ms, de 2,3 a 2,75 veces |
+| Prefill de 256 tokens | de 150 a 250 ms, de 3,7 a 6 veces | 189,5 ms, 4,7 veces |
+| ¿El prefill pasa a ser más barato por token? | Sí | Sí, desde 8 tokens: de 0,50 a 0,74 ms contra 1,30 a 1,69 |
+| Subida del tiempo por capa fuera de la caché | 30 % o más | de 160 a 185 % |
+| Parte de la atención en el decode con 255 tokens | de 15 a 20 % | 31 % de la suma; 14 % del paso medido |
+
+- **Cambiar el orden de los lazos dio 8 veces, sin tocar el conjunto de instrucciones.** La
+  forma directa suma cada salida sobre un solo acumulador y cada suma espera a la anterior.
+  Recorriendo la matriz por entradas, el compilador usa las instrucciones de a 4 `float`
+  (`mulps` y `addps`) que con la forma directa no podía usar sin cambiar el orden de las sumas.
+- **El motor ganó mucho menos que el kernel: 2,3 a 2,75 veces en el decode.** Las capas
+  lineales, con los logits, eran el 92 % de lo que suman las operaciones y ahora son el 64 %.
+  Y más de la mitad del paso, 0,93 ms de 1,70, ya no está en ninguna operación medida sola.
+- **Esa mitad coincide con lo que cuesta traer los pesos de la memoria.** Con 1 y 2 capas,
+  cuando los pesos entran en la caché L3, una capa tarda 0,088 a 0,095 ms. Con 6 o más tarda
+  de 0,23 a 0,25 ms: entre 2,6 y 2,85 veces lo que con una, por el mismo cálculo. Seis capas
+  a 0,14 ms de más cada una son 0,85 ms, cerca de los 0,93 que faltan. Una capa son 3,2 MB de
+  pesos: fuera de la caché el motor los recorre a unos 13 GB por segundo, y dentro, a 36.
+- **Con la forma directa la memoria no se notaba:** esa subida era de 3 a 5 %. Mi explicación,
+  sin comprobar, es que el cálculo era tan lento que los pesos llegaban a tiempo.
+- **El prefill ganó más, de 4,7 a 6,7 veces,** porque reutiliza cada peso en todas las filas.
+  Por token cuesta ahora menos de la mitad que el decode. La ganancia baja con el largo del
+  prompt porque la atención, que no cambió, crece con el cuadrado.
+
+En qué me equivoqué:
+
+- **`unrolled` rinde la mitad de lo que esperaba.** Supuse que con 8 acumuladores las sumas se
+  solaparían. Miré el código que genera g++ 10.5: multiplica de a 4 (`mulps`, 9 veces en la
+  función) pero suma de a un valor (`addss`, 71 veces, y ningún `addps`), con muchas
+  instrucciones para reordenar los datos entre una cosa y la otra.
+- **«Idéntico bit a bit» no era gratis.** En la Mac `axpy` no daba los mismos bits que
+  `reference`: el compilador fundía la multiplicación con la suma en un lazo y en el otro no.
+  Con `-ffp-contract=off`, fija para todo el proyecto, sí los da. En la PC los errores contra
+  PyTorch quedaron iguales a los de la entrada 5: 1,34 · 10⁻⁵ como máximo.
+- **No preví que la posición del código cambiara la medición.** El mismo kernel midió hasta
+  57 % más lento según cuánto código se enlazó antes que él.
+- **`axpy_blocked` no gana por lo que pensaba.** Lo escribí para traer cada peso de la memoria
+  una vez cada 4 filas. Pero sobre `axpy` gana casi lo mismo con la matriz de 0,25 MB, que
+  entra en la caché L2 (19 %), que con las de 1 MB (20 y 24 %), y no gana más con más filas.
+  No parece ser la memoria. No comprobé qué es.
+- **La atención pesa más de lo previsto entre las operaciones,** 31 % y no 15 a 20, porque las
+  capas lineales con una fila quedaron más rápidas de lo que supuse.
+
+Qué significa para el proyecto:
+
+- **En el decode, acelerar más el cálculo ya no alcanza.** Cada token recorre 20 MB de pesos.
+  Más hilos o instrucciones más anchas atacan la parte que ya es la menor. Es una previsión
+  mía; se comprueba con el motor de varios hilos.
+- **Agrupar peticiones sí ataca el problema.** Varias filas por pasada reutilizan los pesos:
+  es lo que hace el prefill, y por eso le cuesta menos de la mitad por token. El servidor,
+  que agrupa los pasos de decode de las peticiones activas, debería ganar por lo mismo.
+- **Las opciones de compilación quedan fijas y declaradas:** `-O3`, `-ffp-contract=off` y
+  `-falign-loops=64`, sin `-march=native`.
+- **Toda medición de un kernel se confirma en dos ejecutables,** o con el modelo entero.
+
+Límites:
+
+- El compilador usa solo las instrucciones de a 4 `float`. Con `-march=native` serían de a 8,
+  y no lo medí.
+- No sé qué son los 48 a 50 ms del prefill que no están en ninguna operación. Son los mismos
+  con las dos formas, así que no vienen de las capas lineales, y pasaron de 5,6 % a 25,5 % del
+  total.
+- Con 6 capas, el modelo de pesos al azar tarda de 1,35 a 1,41 ms por paso, y el entrenado,
+  con el mismo contexto, de 1,21 a 1,31. Con la forma directa la diferencia es de 3 % y en el
+  otro sentido. No sé la causa.
+- Con 4 capas los pesos ocupan 14 MB y la caché 16: el punto cae justo en el borde y es el
+  menos repetible.
+- Una sola máquina y un solo compilador.
+
+### Siguiente
+
+- El motor con varios hilos, y con él la comprobación de que el decode no escala porque lo
+  limita la memoria.
+- Buscar los 48 ms del prefill: medir el modelo con una operación menos cada vez.
+- Vectorizar la atención igual que las capas lineales, si después de los hilos sigue siendo
+  la operación que más pesa en el decode.
