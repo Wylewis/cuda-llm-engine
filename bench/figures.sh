@@ -232,3 +232,10 @@ for csv in results/*/gpu_prefill.csv; do
     --title "En qué se va el prefill en la GPU: tiempo de las operaciones más largas, sumando las 6 capas" \
     --xlabel "tokens del prompt"
 done
+
+for csv in results/*/gpu_decode.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x context --series cpu_opt,gpu_naive,gpu_naive_no_cache \
+    --title "Tiempo de generar un token según el contexto: en un hilo de CPU y en la GPU, con y sin KV cache" \
+    --xlabel "tokens que ya hay en el contexto"
+done

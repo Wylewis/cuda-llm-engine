@@ -127,6 +127,21 @@ __global__ void causal_conv_kernel(const float* x,
   y[index] = sum;
 }
 
+__global__ void shift_history_kernel(
+    const float* previous, const float* x, float* history, int rows, int channels, int width) {
+  const unsigned c = thread_index();
+  if (c >= static_cast<unsigned>(channels)) {
+    return;
+  }
+  const int kept = width - 1;
+  for (int i = 0; i < kept; ++i) {
+    const int source = i + rows;
+    history[static_cast<std::size_t>(i) * channels + c] =
+        source < kept ? previous[static_cast<std::size_t>(source) * channels + c]
+                      : x[static_cast<std::size_t>(source - kept) * channels + c];
+  }
+}
+
 __global__ void store_keys_values_kernel(const float* qkv,
                                          float* keys,
                                          float* values,
@@ -314,6 +329,20 @@ void causal_conv(const float* x,
                  rows,
                  channels,
                  width);
+}
+
+void shift_history(
+    const float* previous, const float* x, float* history, int rows, int channels, int width) {
+  if (width > 1) {
+    launch_threads(static_cast<std::size_t>(channels),
+                   shift_history_kernel,
+                   previous,
+                   x,
+                   history,
+                   rows,
+                   channels,
+                   width);
+  }
 }
 
 void store_keys_values(const float* qkv,

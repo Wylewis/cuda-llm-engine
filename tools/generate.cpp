@@ -1,17 +1,19 @@
-// El modelo desde la linea de comandos: continua un texto con el motor de CPU,
-// eligiendo cada vez el token mas probable.
+// El modelo desde la linea de comandos: continua un texto con el motor de CPU o
+// con el de GPU, eligiendo cada vez el token mas probable.
 
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "src/engine/cpu_engine.h"
 #include "src/engine/cpu_kernels.h"
+#include "src/engine/gpu_engine.h"
 #include "src/engine/weights.h"
 #include "src/tokenizer/bpe.h"
 
@@ -21,10 +23,11 @@ constexpr int DEFAULT_TOKENS = 100;
 
 void print_usage() {
   std::printf(
-      "uso: generate MODELO PROMPT [TOKENS]\n"
+      "uso: generate [--gpu] MODELO PROMPT [TOKENS]\n"
       "  MODELO   carpeta con weights.bin y merges.txt, por ejemplo models/tinystories\n"
       "  PROMPT   el texto a continuar; vacio, empieza un texto nuevo\n"
       "  TOKENS   cuantos tokens generar como mucho (por defecto %d)\n"
+      "  --gpu    usa el motor de GPU; compilado sin CUDA, su emulacion en CPU, que es lenta\n"
       "Escribe el prompt y su continuacion. Se detiene antes si el modelo cierra el texto o si\n"
       "se llena el contexto. Los tiempos salen por la salida de error.\n",
       DEFAULT_TOKENS);
@@ -44,7 +47,20 @@ double milliseconds_since(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
-int generate(const std::string& model, const std::string& prompt, int max_new) {
+int position(const engine::Cache& cache) {
+  return cache.pos;
+}
+
+int position(const engine::GpuCache& cache) {
+  return cache.pos();
+}
+
+// Los dos motores tienen las mismas funciones; `make_engine` crea uno.
+template <class MakeEngine>
+int generate(const std::string& model,
+             const std::string& prompt,
+             int max_new,
+             MakeEngine&& make_engine) {
   const bpe::Tokenizer tokenizer(bpe::load_merges(model + "/merges.txt"));
   const engine::Weights weights = engine::Weights::load(model + "/weights.bin");
   const engine::Config& config = weights.config();
@@ -65,10 +81,10 @@ int generate(const std::string& model, const std::string& prompt, int max_new) {
                             " tokens y el contexto es de " + std::to_string(config.context));
   }
 
-  const engine::CpuEngine engine(weights, engine::LinearKernel::Fast);
-  engine::Cache cache = engine.new_cache();
+  const auto engine = make_engine(weights);
+  auto cache = engine->new_cache();
   const auto prefill_start = std::chrono::steady_clock::now();
-  std::vector<float> logits = engine.prefill(tokens.data(), prompt_tokens, cache);
+  std::vector<float> logits = engine->prefill(tokens.data(), prompt_tokens, cache);
   const double prefill_ms = milliseconds_since(prefill_start);
 
   const char* stop = "limite de tokens";
@@ -82,11 +98,11 @@ int generate(const std::string& model, const std::string& prompt, int max_new) {
       break;
     }
     generated.push_back(token);
-    if (cache.pos >= config.context) {
+    if (position(cache) >= config.context) {
       stop = "contexto lleno";
       break;
     }
-    logits = engine.decode_step(token, cache);
+    logits = engine->decode_step(token, cache);
   }
   const double decode_ms = milliseconds_since(decode_start);
 
@@ -106,13 +122,25 @@ int generate(const std::string& model, const std::string& prompt, int max_new) {
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3 || argc > 4) {
+  std::vector<std::string> arguments(argv + 1, argv + argc);
+  const bool gpu = !arguments.empty() && arguments[0] == "--gpu";
+  if (gpu) {
+    arguments.erase(arguments.begin());
+  }
+  if (arguments.size() < 2 || arguments.size() > 3) {
     print_usage();
-    return argc == 2 && std::string(argv[1]) == "--help" ? 0 : 2;
+    return arguments.size() == 1 && arguments[0] == "--help" ? 0 : 2;
   }
   try {
-    const int max_new = argc == 4 ? parse_count(argv[3]) : DEFAULT_TOKENS;
-    return generate(argv[1], argv[2], max_new);
+    const int max_new = arguments.size() == 3 ? parse_count(arguments[2]) : DEFAULT_TOKENS;
+    if (gpu) {
+      return generate(arguments[0], arguments[1], max_new, [](const engine::Weights& weights) {
+        return std::make_unique<engine::GpuEngine>(weights);
+      });
+    }
+    return generate(arguments[0], arguments[1], max_new, [](const engine::Weights& weights) {
+      return std::make_unique<const engine::CpuEngine>(weights, engine::LinearKernel::Fast);
+    });
   } catch (const std::exception& error) {
     std::fprintf(stderr, "generate: %s\n", error.what());
     return 1;

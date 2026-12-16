@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +14,7 @@
 #include "bench/engine_model.h"
 #include "bench/gpu_accuracy.h"
 #include "bench/gpu_clock.h"
+#include "bench/gpu_profile.h"
 #include "bench/harness.h"
 #include "src/engine/cpu_engine.h"
 #include "src/engine/gpu_engine.h"
@@ -33,40 +33,6 @@ struct Row {
   std::vector<std::pair<std::string, double>> ops;
   double profiled_us = 0.0;
 };
-
-// Corre options.runs prefills con marcas y resume, por operacion, la suma de
-// todas sus veces en cada uno.
-std::vector<std::pair<std::string, bench::Stats>> profile(const bench::Options& options,
-                                                          engine::GpuEngine& engine,
-                                                          const engine::Token* tokens,
-                                                          int length) {
-  std::vector<std::string> order;
-  std::map<std::string, std::vector<double>> samples;
-  bench::ramp_gpu(options, [&] {
-    engine.prefill(tokens, length);
-  });
-  for (int run = -options.warmup; run < options.runs; ++run) {
-    std::map<std::string, double> sums;
-    for (const engine::OpTime& time : engine.profile_prefill(tokens, length)) {
-      if (sums.emplace(time.op, 0.0).second && run == 0) {
-        order.push_back(time.op);
-      }
-      sums[time.op] += time.us;
-      sums["total"] += time.us;
-    }
-    if (run >= 0) {
-      for (const auto& [op, us] : sums) {
-        samples[op].push_back(us);
-      }
-    }
-  }
-  order.push_back("total");
-  std::vector<std::pair<std::string, bench::Stats>> result;
-  for (const std::string& op : order) {
-    result.emplace_back(op, bench::summarize(samples.at(op), 1));
-  }
-  return result;
-}
 
 }
 
@@ -138,15 +104,27 @@ int main(int argc, char** argv) {
     }
 
     std::vector<float> logits;
+    engine::GpuCache gpu_cache = gpu.new_cache();
     const bench::Stats whole = bench::measure_gpu(options, [&] {
-      logits = gpu.prefill(tokens.data(), length);
+      gpu_cache.rewind(0);
+      logits = gpu.prefill(tokens.data(), length, gpu_cache);
     });
     bench::check(
         "gpu_naive " + params, logits.data(), expected.data(), expected.size(), false, accuracy);
     report.add("gpu_naive", params, whole);
     row.gpu_us = whole.median_us;
 
-    for (const auto& [op, stats] : profile(options, gpu, tokens.data(), length)) {
+    const bench::OpStats ops = bench::profile_ops(
+        options,
+        [&] {
+          gpu_cache.rewind(0);
+          gpu.prefill(tokens.data(), length, gpu_cache);
+        },
+        [&] {
+          gpu_cache.rewind(0);
+          return gpu.profile(tokens.data(), length, gpu_cache);
+        });
+    for (const auto& [op, stats] : ops) {
       report.add("gpu_naive_op", "op=" + op + " " + params, stats);
       if (op == "total") {
         row.profiled_us = stats.median_us;

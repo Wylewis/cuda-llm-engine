@@ -15,9 +15,8 @@ tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
-En la GPU está la primera versión de todos los kernels y el motor que procesa con ellos un
-prompt completo y da los logits de PyTorch; faltan el paso de decode con su KV cache y la
-optimización. Cada parte del proyecto entra por su propio pull request.
+En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
+con prefill y decode, y da los mismos tokens que PyTorch; falta la optimización. Cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -206,8 +205,8 @@ quede dentro; los embeddings y la suma, que no multiplican, tienen que ser idén
 en la GPU.
 
 El motor de GPU ([`gpu_engine.h`](src/engine/gpu_engine.h)) une esos kernels: guarda los pesos y
-todos los resultados intermedios en la GPU, recibe los tokens de un prompt y devuelve sus
-logits. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que el de CPU:
+todos los resultados intermedios en la GPU, y por cada secuencia un KV cache; recibe los tokens
+de un prompt, o uno solo, y devuelve sus logits. `generate --gpu` lo usa. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que el de CPU:
 
 | Modelo | Mayor error en los logits | Relativo al mayor logit | Tokens iguales |
 |---|---:|---:|---|
@@ -215,8 +214,8 @@ logits. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que
 | Tres modelos mínimos con pesos al azar, 12 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 150 de 150 |
 
 Los tokens se comprueban con un solo forward sobre el prompt seguido de lo que generó PyTorch:
-en cada posición, el más probable tiene que ser el que PyTorch eligió. `profile_prefill` hace
-la misma pasada marcando con eventos CUDA cuándo termina cada operación.
+en cada posición, el más probable tiene que ser el que PyTorch eligió. Y además generándolos de
+a uno. `profile` hace la misma pasada marcando con eventos CUDA cuándo termina cada operación.
 
 ## Benchmarks
 
@@ -238,6 +237,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
 | `gpu_attention_bench` | Cuánto tarda la atención en la GPU según el largo de la secuencia, completa y con ventana |
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
+| `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -254,6 +254,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
 ./build-cuda/gpu_attention_bench --csv results/<maquina>/gpu_attention.csv
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
+./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de

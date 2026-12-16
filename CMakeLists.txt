@@ -109,7 +109,8 @@ mark_gpu_sources(
   bench/launch_overhead_bench.cu
   bench/gpu_kernels_bench.cu
   bench/gpu_attention_bench.cu
-  bench/gpu_prefill_bench.cu)
+  bench/gpu_prefill_bench.cu
+  bench/gpu_decode_bench.cu)
 
 add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
 configure_engine_target(tokenizer)
@@ -161,7 +162,7 @@ add_test(NAME bpe_cli_test COMMAND sh ${CMAKE_SOURCE_DIR}/tests/bpe_cli_test.sh 
 
 add_executable(generate tools/generate.cpp)
 configure_engine_target(generate)
-target_link_libraries(generate PRIVATE engine tokenizer)
+target_link_libraries(generate PRIVATE engine_gpu tokenizer)
 add_test(NAME generate_cli_test
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/generate_cli_test.sh
     $<TARGET_FILE:generate> ${CMAKE_SOURCE_DIR}/models/tinystories)
@@ -170,7 +171,8 @@ add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
 foreach(name
     gpu_kernels_bench
     gpu_attention_bench
-    gpu_prefill_bench)
+    gpu_prefill_bench
+    gpu_decode_bench)
   add_engine_bench(${name} bench/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()
