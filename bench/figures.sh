@@ -304,3 +304,10 @@ for csv in results/*/gpu_batch.csv; do
     --title "Tiempo de agregar un token a cada secuencia: todas en un mismo paso, o de a una" \
     --xlabel "secuencias"
 done
+
+for csv in results/*/server_overhead.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x threads --series "count_atomic,count_mutex,count_per_thread" \
+    --title "Tiempo de que cada hilo sume una vez en el contador de métricas, según cuántos hilos suman" \
+    --xlabel "hilos"
+done

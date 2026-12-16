@@ -3777,3 +3777,98 @@ logits de cada una con los de la CPU.
 ### Siguiente
 
 - Un servidor que llene ese lote con las peticiones de muchos clientes.
+
+## 18. Lo que agrega el servidor, sin el modelo
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `server_overhead_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`server_overhead.csv`](../results/rtx3060ti/server_overhead.csv)
+- **Figura:** [`server_overhead.png`](../results/rtx3060ti/server_overhead.png)
+
+### Pregunta
+
+El servidor pone una cola, un hilo planificador, promesas y contadores entre el cliente y el motor.
+¿Cuánto tiempo agrega todo eso? ¿Y cuánto cambia llevar las métricas con atómicos o con un mutex?
+
+### Qué esperaba
+
+Escrito antes de medir. El modelo se reemplaza por uno que contesta al instante, así que todo el tiempo
+es del servidor.
+
+- **Un contador, un hilo:** 5 ns con un atómico y de 15 a 25 con un mutex.
+- **El mismo contador desde 16 hilos:** los dos empeoran, porque la línea de cache viaja de un núcleo a
+  otro: entre 15 y 40 ns por suma con el atómico y entre 50 y 150 con el mutex. Con un contador por hilo,
+  que se suma al leer, menos de 1 ns.
+- **Una petición de ida y vuelta:** entre 10 y 40 µs. Son dos hilos que se despiertan, el planificador y el
+  cliente.
+- **64 peticiones de golpe:** entre 1 y 3 µs cada una, porque el planificador ya está despierto.
+- **Un paso, sin contar el modelo:** menos de 0,5 µs con una petición activa y entre 3 y 8 con 64. Contra
+  los 0,66 ms del paso más corto en la GPU, menos del 1 %.
+- **Las métricas en el servidor real:** casi da lo mismo cuál se use. Los tokens los cuenta un solo hilo, y
+  con 64 por paso son 0,3 µs con atómicos y 1,5 con un mutex.
+
+### Cómo se midió
+
+Todo en la CPU. Para los contadores, de 1 a 16 hilos suman uno tantas veces como haga falta para que la corrida
+dure 2 ms, y al final se comprueba que no se perdió ninguna suma. Para el servidor se usa el de verdad, con
+un modelo que contesta siempre el mismo token sin calcular nada: peticiones que terminan en el primer token,
+para la ida y vuelta, y peticiones de 2 000 tokens, para el paso. Mediana de 20 corridas, dos corridas
+completas, se versiona la segunda.
+
+### Resultado
+
+Lo que tarda una suma en el contador, repartiendo el tiempo entre las de todos los hilos:
+
+| Hilos | Atómico | Mutex | Uno por hilo |
+|---:|---:|---:|---:|
+| 1 | 3,5 ns | 9,8 ns | 2,0 ns |
+| 2 | 6,2 ns | 26 ns | 1,0 ns |
+| 4 | 6,4 ns | 26 ns | 0,53 ns |
+| 8 | 6,7 ns | 36 ns | 0,29 ns |
+| 16 | 8,0 ns | 37 ns | 0,30 ns |
+
+Y el servidor. La última columna compara con el paso de decode medido en la entrada 17, con 32 tokens de contexto:
+
+| Peticiones a la vez | Ida y vuelta, por petición | Trabajo del planificador en un paso | Ese paso en la GPU | Parte del servidor |
+|---:|---:|---:|---:|---:|
+| 1 | 53 µs | 0,099 µs | 715 µs | 0,014 % |
+| 4 | 15 µs | 0,17 µs | 706 µs | 0,024 % |
+| 16 | 3,9 µs | 0,46 µs | 858 µs | 0,053 % |
+| 64 | 1,2 µs | 1,7 µs | 1 482 µs | 0,12 % |
+
+![Tiempo de que cada hilo sume una vez en el contador de métricas, con un atómico, con un mutex y con un contador por hilo](../results/rtx3060ti/server_overhead.png)
+
+### Lo que salió mal
+
+- **La primera medición tardaba diez minutos en vez de segundos.** El benchmark dividía por los 2 000 pasos antes de
+  decidir cuántas repeticiones hacían falta, así que cada corrida duraba unos 6 segundos. Ahora divide al final.
+- **Una prueba no veía una fuga.** Con errores puestos a propósito en el servidor, no devolver el lugar de una
+  petición cuando falla un paso pasaba sin que nadie lo notara: fallaba uno solo y quedaba otro lugar. Ahora
+  fallan más pasos que lugares, y los 23 errores puestos a propósito se detectan.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Una suma, un hilo | 5 ns con atómico; de 15 a 25 con mutex | 3,5 y 9,8 ns |
+| Una suma, 16 hilos | de 15 a 40 ns y de 50 a 150 | 8,0 y 37 ns |
+| Un contador por hilo | menos de 1 ns con 16 hilos | 0,30 ns |
+| Ida y vuelta de una petición | de 10 a 40 µs | 53 µs |
+| 64 peticiones de golpe | de 1 a 3 µs cada una | 1,2 µs |
+| Un paso con 1 y con 64 activas | menos de 0,5 µs; de 3 a 8 | 0,099 y 1,7 µs |
+
+- **El servidor no se nota al lado del modelo.** Con 64 peticiones, el planificador agrega 1,7 µs a un paso de
+  1 482: el 0,12 %.
+- **Lo caro parece ser despertar a un hilo dormido.** Una petición sola tarda 53 µs en ir y volver, más de lo que
+  esperaba. El trabajo en sí es poco: si llegan 64 juntas cuesta 1,2 µs cada una. La diferencia la atribuyo a
+  que el sistema despierte al planificador y después al cliente. Nadie gira esperando, y por eso se paga.
+- **Con varios hilos, el mutex cuesta entre 4 y 5,3 veces más que el atómico.** Y aun el atómico empeora: la línea de
+  cache viaja entre núcleos. Un contador por hilo no tiene ese problema.
+- **En este servidor la diferencia no importa.** Los tokens los cuenta un solo hilo: 64 por paso son
+  0,22 µs con atómicos y 0,63 con un mutex. Se eligieron los atómicos porque quien lee
+  las métricas nunca detiene al planificador.
+
+### Siguiente
+
+- Medir el servidor con el modelo de verdad: tokens por segundo y espera de cada cliente.

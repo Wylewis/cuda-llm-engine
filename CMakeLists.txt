@@ -144,6 +144,14 @@ add_library(engine_gpu STATIC
 configure_engine_target(engine_gpu)
 target_link_libraries(engine_gpu PUBLIC engine)
 
+add_library(server STATIC
+  src/server/cpu_backend.cpp
+  src/server/gpu_backend.cpp
+  src/server/metrics_printer.cpp
+  src/server/server.cpp)
+configure_engine_target(server)
+target_link_libraries(server PUBLIC engine_gpu tokenizer)
+
 add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(gpu_buffer_test tests/gpu_buffer_test.cu)
 foreach(name
@@ -170,6 +178,13 @@ foreach(name
   target_link_libraries(${name} PRIVATE engine)
 endforeach()
 
+foreach(name
+    server_test
+    gpu_server_test)
+  add_engine_test(${name} tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE server)
+endforeach()
+
 add_executable(bpe tools/bpe.cpp)
 configure_engine_target(bpe)
 target_link_libraries(bpe PRIVATE tokenizer)
@@ -181,6 +196,13 @@ target_link_libraries(generate PRIVATE engine_gpu tokenizer)
 add_test(NAME generate_cli_test
   COMMAND sh ${CMAKE_SOURCE_DIR}/tests/generate_cli_test.sh
     $<TARGET_FILE:generate> ${CMAKE_SOURCE_DIR}/models/tinystories)
+
+add_executable(serve tools/serve.cpp)
+configure_engine_target(serve)
+target_link_libraries(serve PRIVATE server)
+add_test(NAME serve_cli_test
+  COMMAND sh ${CMAKE_SOURCE_DIR}/tests/serve_cli_test.sh
+    $<TARGET_FILE:serve> $<TARGET_FILE:generate> ${CMAKE_SOURCE_DIR}/models/tinystories)
 
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
 foreach(name
@@ -194,6 +216,8 @@ foreach(name
   add_engine_bench(${name} bench/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()
+add_engine_bench(server_overhead_bench bench/server_overhead_bench.cpp)
+target_link_libraries(server_overhead_bench PRIVATE server)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)

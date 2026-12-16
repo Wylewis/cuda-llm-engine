@@ -18,8 +18,9 @@ capas lineales que da los mismos bits y una versión que reparte el trabajo entr
 En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
 con prefill y decode, y da los mismos tokens que PyTorch; y una segunda versión optimizada de los
 kernels donde se iba el tiempo, entre 3 y 7 veces más rápida. Elige el próximo token con
-temperatura, top-k y top-p, y hace un paso de decode para muchas secuencias a la vez. Cada parte
-del proyecto entra por su propio pull request.
+temperatura, top-k y top-p, y hace un paso de decode para muchas secuencias a la vez. Con eso, el
+servidor atiende a muchos clientes desde un solo hilo dueño de la GPU. Cada parte del proyecto entra
+por su propio pull request.
 
 ## Qué construye
 
@@ -231,6 +232,32 @@ a uno. `decode_batch` agrega un token a varias secuencias en un mismo paso, cada
 su posición y su forma de elegir: lanza los mismos kernels que para una sola, y por eso con 64
 secuencias rinde entre 26 y 32 veces más que de a una. `profile` hace la misma pasada marcando con eventos CUDA cuándo termina cada operación.
 
+## Servidor
+
+Muchos hilos cliente piden continuar un texto y un solo hilo, el planificador, es dueño de la GPU
+([`src/server/`](src/server)). `submit` deja la petición en una cola y devuelve enseguida un
+`std::future`. La cola es un `deque` detrás de un mutex, con una `condition_variable` donde duerme el
+planificador cuando no tiene nada que hacer. En cada vuelta:
+
+1. Toma de la cola las peticiones que entren en los lugares libres. Solo espera si no hay ninguna activa.
+2. Hace el prefill de cada una y elige su primer token.
+3. Hace un paso de decode para todas las activas a la vez.
+4. Entrega las que terminaron y libera sus lugares.
+
+Las peticiones entran y salen entre un paso y otro, sin esperar a que termine el lote entero. Cada respuesta
+trae cuánto esperó en la cola, cuánto tardó su primer token y cuánto tardó en total. Los contadores del
+servidor son atómicos: otro hilo los escribe cada cierto tiempo sin detener al planificador. Si una petición
+falla, el error le llega solo a quien la mandó.
+
+```
+./build-cuda/serve --clients 4 --requests 3 --slots 4 models/tinystories
+./build/serve --cpu models/tinystories
+```
+
+`server_test` usa un modelo de mentira cuya respuesta depende de todo lo que recibió, así que dos
+peticiones mezcladas o un paso de más darían otro texto. Comprueba también el orden exacto en que las
+peticiones entran y salen. Corre con ThreadSanitizer sin ninguna carrera.
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -255,6 +282,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 | `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
+| `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -275,6 +303,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
 ./build-cuda/gpu_batch_bench --csv results/<maquina>/gpu_batch.csv
+./build/server_overhead_bench --csv results/<maquina>/server_overhead.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
