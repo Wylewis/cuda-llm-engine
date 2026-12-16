@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,8 @@
 #include "bench/gpu_accuracy.h"
 #include "bench/gpu_clock.h"
 #include "bench/gpu_profile.h"
+#include "bench/gpu_versions.h"
+
 #include "bench/harness.h"
 #include "src/engine/cpu_engine.h"
 #include "src/engine/gpu_engine.h"
@@ -25,8 +28,7 @@ namespace {
 struct Row {
   int context;
   double cpu_us;
-  double gpu_us;
-  double gpu_opt_us;
+  std::vector<double> gpu_us;  // una por version, la ultima es la optimizada
   double no_cache_us;
   double window_us;
   std::vector<std::pair<std::string, double>> ops;
@@ -76,8 +78,12 @@ int main(int argc, char** argv) {
   const engine::Weights windowed_weights = weights.with_window(window);
   const engine::CpuEngine reference(weights);
   const engine::CpuEngine fast(weights, engine::LinearKernel::Fast);
-  engine::GpuEngine naive(weights, engine::GpuKernels::naive());
-  engine::GpuEngine optimized(weights);
+  const std::vector<bench::GpuVersion> versions = bench::gpu_versions(options.quick);
+  std::vector<std::unique_ptr<engine::GpuEngine>> engines;
+  for (const bench::GpuVersion& version : versions) {
+    engines.push_back(std::make_unique<engine::GpuEngine>(weights, version.kernels));
+  }
+  engine::GpuEngine& optimized = *engines.back();
   engine::GpuEngine windowed_gpu(windowed_weights);
 
   // El ultimo contexto deja lugar para un token mas, el que se genera.
@@ -120,16 +126,17 @@ int main(int argc, char** argv) {
     report.add("cpu_opt", params, cpu);
     row.cpu_us = cpu.median_us;
 
-    for (const bool opt : {false, true}) {
-      engine::GpuEngine& gpu = opt ? optimized : naive;
-      const std::string variant = opt ? "gpu_opt" : "gpu_naive";
+    for (std::size_t index = 0; index < versions.size(); ++index) {
+      engine::GpuEngine& gpu = *engines[index];
+      const std::string& variant = versions[index].variant;
+      const bool last = index + 1 == versions.size();
       GpuDecodeStep step(gpu, tokens, context);
       check(variant, step.first);
       const bench::Stats cached = bench::measure_gpu(options, [&] {
         step.run();
       });
       report.add(variant, params, cached);
-      (opt ? row.gpu_opt_us : row.gpu_us) = cached.median_us;
+      row.gpu_us.push_back(cached.median_us);
 
       const bench::OpStats ops = bench::profile_ops(
           options,
@@ -141,7 +148,7 @@ int main(int argc, char** argv) {
           });
       for (const auto& [op, stats] : ops) {
         report.add(variant + "_op", "op=" + op + " " + params, stats);
-        if (opt) {
+        if (last) {
           row.ops.emplace_back(op, stats.median_us);
         }
       }
@@ -169,24 +176,19 @@ int main(int argc, char** argv) {
     rows.push_back(row);
   }
 
-  std::printf("\nmedianas, en ms por token generado\n%10s %10s %10s %10s %10s %12s %12s %14s\n",
-              "contexto",
-              "cpu_opt",
-              "gpu_naive",
-              "gpu_opt",
-              "cpu/opt",
-              "sin cache",
-              "sin/con",
-              "con ventana");
+  std::printf("\nmedianas, en ms por token generado\n%10s %10s", "contexto", "cpu_opt");
+  for (const bench::GpuVersion& version : versions) {
+    std::printf(" %14s", version.variant.c_str());
+  }
+  std::printf(" %10s %12s %12s\n", "cpu/opt", "sin cache", "con ventana");
   for (const Row& row : rows) {
-    std::printf("%10d %10.3f %10.3f %10.3f %10.2f %12.3f %12.2f %14.3f\n",
-                row.context,
-                row.cpu_us / 1e3,
-                row.gpu_us / 1e3,
-                row.gpu_opt_us / 1e3,
-                row.cpu_us / row.gpu_opt_us,
+    std::printf("%10d %10.3f", row.context, row.cpu_us / 1e3);
+    for (const double us : row.gpu_us) {
+      std::printf(" %14.3f", us / 1e3);
+    }
+    std::printf(" %10.2f %12.3f %12.3f\n",
+                row.cpu_us / row.gpu_us.back(),
                 row.no_cache_us / 1e3,
-                row.no_cache_us / row.gpu_opt_us,
                 row.window_us / 1e3);
   }
   std::printf(

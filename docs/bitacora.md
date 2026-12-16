@@ -3461,3 +3461,130 @@ el mismo que antes. `compute-sanitizer`, sin errores.
 
 - El LayerNorm con un warp por fila, la atención sin su matriz de puntajes y menos lanzamientos.
 - Si la capa lineal vuelve a pesar: cuadrados más chicos para las capas de 256 salidas.
+
+## 15. LayerNorm, atención y menos lanzamientos en la GPU
+
+- **Fecha:** 2026-12-16
+- **Benchmarks:** `gpu_attention_bench`, `gpu_prefill_bench` y `gpu_decode_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_attention_opt.csv`](../results/rtx3060ti/gpu_attention_opt.csv),
+  [`gpu_prefill_opt.csv`](../results/rtx3060ti/gpu_prefill_opt.csv) y
+  [`gpu_decode_opt.csv`](../results/rtx3060ti/gpu_decode_opt.csv), en `results/rtx3060ti/`
+- **Figuras:** [`gpu_attention_opt.png`](../results/rtx3060ti/gpu_attention_opt.png),
+  [`gpu_prefill_opt.png`](../results/rtx3060ti/gpu_prefill_opt.png) y
+  [`gpu_decode_opt.png`](../results/rtx3060ti/gpu_decode_opt.png)
+
+### Pregunta
+
+Con la capa lineal optimizada, lo que queda es el LayerNorm, la atención y el costo de lanzar
+unos cien kernels por pasada. ¿Cuánto aporta optimizar cada cosa? ¿Hace falta la matriz de
+puntajes en la memoria global?
+
+### Qué esperaba
+
+Escrito antes de ejecutar los kernels nuevos en la GPU. Los cambios, en el orden en que se
+agregan:
+
+1. **LayerNorm con un warp por fila.** Los 32 hilos se reparten la fila y juntan sus sumas con
+   `shfl`. La fila se recorre en 8 pasos y no en 256, y las 256 filas ocupan 32 bloques y no uno.
+2. **Atención en un solo kernel, sin la matriz de puntajes.** El softmax se hace sobre la marcha:
+   se lleva el mayor puntaje visto, la suma y la salida, y si aparece uno mayor se reescala lo
+   acumulado. En el prefill, un warp por consulta y cabeza (`fused`). En el decode, donde hay una
+   sola consulta, 8 warps se reparten sus claves y al final juntan (`split`).
+3. **Menos lanzamientos.** Las sumas residuales y la GELU las hace el kernel que calcula lo que
+   se suma: de 105 kernels por pasada a 69.
+
+Lo que espero:
+
+- **LayerNorm:** de 169 µs con 256 filas a entre 7,5 y 10, casi lo que cuesta lanzarlo.
+- **Atención, 256 posiciones y 4 cabezas:** de 305 µs a entre 40 y 100. Con 2 048 y 16 cabezas, de
+  54 ms a entre 4 y 15; contra los 138 de la CPU, entre 9 y 35 veces.
+- **`split` contra `fused`:** con una consulta sobre 256 claves gana `split`, entre 2 y 5 veces;
+  con muchas consultas gana `fused`, porque sus warps leen a la par las mismas claves.
+- **Prefill de 256 tokens:** entre 1,7 y 2,5 ms, entre 13 y 20 veces más rápido que los 16 hilos de
+  la CPU.
+- **Paso de decode:** entre 0,35 y 0,6 ms, entre 2,5 y 4,5 veces más rápido que la CPU. Casi todo
+  va a ser lanzar kernels: lo que se calcula en cada uno dura uno o dos microsegundos.
+- **Los resultados:** los mismos tokens que PyTorch y un error parecido.
+
+### Cómo se midió
+
+La atención sola, como en la entrada 12, con los mismos tres kernels y las dos versiones nuevas. El
+motor entero, con cinco versiones en la misma corrida: la primera y cada optimización agregada a las
+anteriores. Mediana de 20 corridas, dos corridas completas, se versiona la segunda.
+
+### Resultado
+
+| `d_model` | Ventana | Posiciones | La mejor CPU | Tres kernels | `fused` | `split` | Veces | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | no | 1 | 0,296 µs | 22,2 µs | 7,41 µs | 7,50 µs | 3,0 | 0,0 |
+| 256 | no | 16 | 23,5 µs | 26,4 µs | 9,89 µs | 7,53 µs | 3,5 | 3,1 |
+| 256 | no | 64 | 302 µs | 48,4 µs | 25,0 µs | 10,0 µs | 4,8 | 30,1 |
+| 256 | no | 256 | 784 µs | 306 µs | 96,8 µs | 60,0 µs | 5,1 | 13,1 |
+| 1 024 | no | 128 | 785 µs | 243 µs | 70,0 µs | 63,9 µs | 3,8 | 12,3 |
+| 1 024 | no | 256 | 2,25 ms | 771 µs | 235 µs | 241 µs | 3,3 | 9,6 |
+| 1 024 | no | 512 | 8,31 ms | 3,25 ms | 807 µs | 992 µs | 4,0 | 10,3 |
+| 1 024 | no | 2 048 | 136 ms | 54,4 ms | 13,6 ms | 16,0 ms | 4,0 | 10,0 |
+| 1 024 | 128 | 2 048 | 16,0 ms | 6,55 ms | 1,57 ms | 1,78 ms | 4,2 | 10,1 |
+
+![Tiempo de la atención completa con d_model 1024, con la matriz de puntajes en memoria y sin ella](../results/rtx3060ti/gpu_attention_opt.png)
+
+El prefill, agregando una optimización por vez:
+
+| Tokens | Mejor CPU | Primera versión | + lineal | + LayerNorm | + atención | + menos lanzamientos | Veces | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,44 ms | 2,21 ms | 1,05 ms | 950 µs | 848 µs | 658 µs | 3,4 | 2,2 |
+| 8 | 3,36 ms | 2,37 ms | 1,21 ms | 1,04 ms | 894 µs | 701 µs | 3,4 | 4,8 |
+| 32 | 10,5 ms | 3,85 ms | 1,76 ms | 1,21 ms | 1,07 ms | 892 µs | 4,3 | 11,8 |
+| 64 | 14,7 ms | 6,41 ms | 2,48 ms | 1,60 ms | 1,36 ms | 1,30 ms | 4,9 | 11,3 |
+| 128 | 21,7 ms | 11,9 ms | 3,94 ms | 2,50 ms | 1,87 ms | 1,81 ms | 6,6 | 12,0 |
+| 256 | 33,5 ms | 22,5 ms | 7,61 ms | 4,69 ms | 3,20 ms | 3,14 ms | 7,2 | 10,7 |
+
+![Tiempo hasta el primer token en la GPU, agregando una optimización por vez](../results/rtx3060ti/gpu_prefill_opt.png)
+
+Y el paso de decode:
+
+| Contexto | CPU, un hilo | Primera versión | + lineal | + LayerNorm | + atención | + menos lanzamientos | Veces | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,45 ms | 2,21 ms | 1,07 ms | 960 µs | 860 µs | 672 µs | 3,3 | 2,2 |
+| 64 | 1,58 ms | 2,33 ms | 1,09 ms | 997 µs | 902 µs | 667 µs | 3,5 | 2,4 |
+| 255 | 1,92 ms | 2,50 ms | 1,39 ms | 1,12 ms | 853 µs | 726 µs | 3,4 | 2,6 |
+
+![Tiempo de generar un token en la GPU, agregando una optimización por vez](../results/rtx3060ti/gpu_decode_opt.png)
+
+Con todo optimizado, del prefill de 256 tokens las capas lineales son el 77 %, la atención el 10 y el
+LayerNorm el 5. Los 351 tokens siguen siendo los de PyTorch, con un error de 1,9 · 10⁻⁵ contra los
+logits de la CPU; `compute-sanitizer`, sin errores.
+
+**Lo que salió mal.** Volví a elegir mal el límite entre dos kernels. Puse `split` hasta 32 consultas,
+y la primera medición mostró que con 4 cabezas gana hasta 256, y con 16 hasta 128: lo que cuenta son
+los pares de consulta y cabeza, unos 2 048. Con la regla corregida el prefill de 256 pasó de 3,38 a
+3,14 ms.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| LayerNorm, 256 filas | de 7,5 a 10 µs | 8,5 µs dentro del prefill |
+| Atención, 256 posiciones y 4 cabezas | de 40 a 100 µs | 60 µs con `split` y 96 con `fused` |
+| Atención, 2 048 posiciones y 16 cabezas | de 4 a 15 ms; de 9 a 35 veces contra la CPU | 13,6 ms; 10 veces |
+| `split` o `fused` | `split` con una consulta, de 2 a 5 veces; `fused` con muchas | `split` hasta unos 2 048 pares, por 2,5 veces como mucho; no se midió con una sola consulta |
+| Prefill de 256 tokens | de 1,7 a 2,5 ms; de 13 a 20 veces contra la CPU | 3,14 ms; 10,7 veces |
+| Paso de decode | de 0,35 a 0,6 ms; de 2,5 a 4,5 veces | de 0,66 a 0,73 ms; de 2,2 a 2,6 veces |
+
+- **La matriz de puntajes no hace falta.** Sin ella la atención es entre 3 y 5 veces más rápida y deja de
+  ocupar 268 MB por secuencia.
+- **Cada optimización ayuda donde manda.** En el prefill de 256, la lineal saca 14,9 ms, el LayerNorm 2,9
+  y la atención 1,5. En el decode, quitar 36 lanzamientos saca 0,19 ms, casi tanto como la atención y
+  el LayerNorm juntos.
+- **Un paso de decode es ahora casi todo lanzar kernels.** Son 69 en 0,66 ms, 9,6 µs cada uno, y lanzar
+  uno vacío cuesta 7,1. Optimizar más los kernels no lo va a mejorar: hay que lanzar menos o hacer más
+  trabajo en cada lanzamiento, que es atender varias secuencias a la vez.
+- **Las lineales vuelven a ser el 77 % del prefill,** pero de 3,1 ms y no de 22.
+
+En total, desde la primera versión: el prefill de 256 tokens, 7,2 veces más rápido, y el decode, 3,4.
+
+### Siguiente
+
+- Elegir el token en la GPU y hacer un paso para varias secuencias a la vez.
+- Cuadrados más chicos en `registers` para `fc2`, que con 256 filas es la operación más larga.

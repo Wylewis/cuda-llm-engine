@@ -16,6 +16,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "cuda_compat.h"
@@ -27,6 +28,8 @@
 #include "src/engine/cpu_mt_kernels.h"
 #include "src/engine/gpu_buffer.h"
 #include "src/engine/gpu_kernels.h"
+#include "src/engine/gpu_opt_kernels.h"
+
 #include "src/engine/thread_pool.h"
 #include "src/engine/weights.h"
 
@@ -53,7 +56,7 @@ struct Shape {
 };
 
 // Las consultas, claves y valores de la primera capa del modelo.
-Shape trained_shape(const engine::Weights& weights) {
+Shape trained_shape(const engine::Weights& weights, bool quick) {
   const engine::Config& config = weights.config();
   const engine::LayerWeights& layer = weights.layer(0);
   const int d = config.d_model;
@@ -72,13 +75,16 @@ Shape trained_shape(const engine::Weights& weights) {
     shape.lengths.push_back(length);
   }
   shape.lengths.push_back(config.context);
+  if (quick) {
+    shape.lengths = {1, 8};
+  }
   return shape;
 }
 
 Shape scaling_shape(bool quick) {
   Shape shape{16, 64, 2048, {}, {32, 64, 128, 256, 512, 1024, 2048}, {0, 128}};
   if (quick) {
-    shape = Shape{4, 16, 32, {}, {16, 32}, {0, 8}};
+    shape = Shape{4, 16, 16, {}, {8, 16}, {0, 4}};
   }
   shape.qkv.resize(static_cast<std::size_t>(shape.capacity) * 3 * shape.d_model());
   std::uint32_t state = 2026;
@@ -115,7 +121,8 @@ int main(int argc, char** argv) {
 
   std::map<Key, double> medians;
   bench::Accuracy accuracy;
-  const std::vector<Shape> shapes = {trained_shape(weights), scaling_shape(options.quick)};
+  const std::vector<Shape> shapes = {trained_shape(weights, options.quick),
+                                     scaling_shape(options.quick)};
   for (const Shape& shape : shapes) {
     const int d = shape.d_model();
     const std::size_t cache = static_cast<std::size_t>(shape.capacity) * d;
@@ -237,6 +244,34 @@ int main(int argc, char** argv) {
         record("gpu_naive_scores", bench::measure_gpu(options, scores));
         record("gpu_naive_softmax", bench::measure_gpu(options, softmax));
         record("gpu_naive_mix", bench::measure_gpu(options, mix));
+        // Las versiones en un solo kernel, sin la matriz de puntajes.
+        using Fused = void (*)(
+            const float*, int, const float*, const float*, float*, int, int, int, int, int, int);
+        const std::pair<const char*, Fused> fused[] = {{"gpu_fused", gpu::opt::attention_fused},
+                                                       {"gpu_split", gpu::opt::attention_split}};
+        for (const auto& [name, run] : fused) {
+          const Fused kernel = run;
+          record(name, bench::measure_gpu(options, [&] {
+                   kernel(device_qkv.data(),
+                          3 * d,
+                          device_keys.data(),
+                          device_values.data(),
+                          device_out.data(),
+                          length,
+                          0,
+                          shape.n_heads,
+                          shape.head_dim,
+                          shape.capacity,
+                          window);
+                 }));
+          device_out.download(out.data(), written);
+          bench::check(std::string(name) + " " + params,
+                       out.data(),
+                       expected.data(),
+                       written,
+                       false,
+                       accuracy);
+        }
         // De extremo a extremo: sube qkv, se guardan las claves y los valores,
         // corre la atencion y baja su salida.
         record("gpu_naive_e2e", bench::measure_gpu(options, [&] {
@@ -261,7 +296,7 @@ int main(int argc, char** argv) {
   std::printf(
       "\nmedianas en microsegundos; las dos ultimas columnas son cuantas veces mas rapida\n"
       "que la mejor CPU es la GPU: solo los kernels y con sus copias\n"
-      "%8s %8s %7s %12s %12s %11s %11s %11s %11s %11s %8s %8s\n",
+      "%8s %8s %7s %12s %12s %11s %11s %11s %11s %11s %11s %11s %8s %8s\n",
       "d_model",
       "ventana",
       "tokens",
@@ -272,6 +307,8 @@ int main(int argc, char** argv) {
       "softmax",
       "mezcla",
       "con copias",
+      "fusionada",
+      "repartida",
       "kernels",
       "copias");
   for (const Shape& shape : shapes) {
@@ -293,7 +330,9 @@ int main(int argc, char** argv) {
                                     "gpu_naive_scores",
                                     "gpu_naive_softmax",
                                     "gpu_naive_mix",
-                                    "gpu_naive_e2e"}) {
+                                    "gpu_naive_e2e",
+                                    "gpu_fused",
+                                    "gpu_split"}) {
           std::printf(" %11.2f", median(variant));
         }
         std::printf(" %8.2f %8.2f\n", best / median("gpu_naive"), best / median("gpu_naive_e2e"));

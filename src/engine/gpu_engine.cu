@@ -229,7 +229,38 @@ struct GpuEngine::Impl {
         clock->mark(op);
       }
     };
-    const auto linear = kernels.linear ? gpu::opt::linear : gpu::linear;
+    using gpu::opt::Finish;
+    // Una capa lineal y lo que se hace con su salida: guardarla, aplicarle la
+    // GELU o sumarla a `output`. Si el kernel no hace las dos cosas juntas, la
+    // segunda va en otro.
+    const auto linear = [&](const char* op,
+                            const float* input,
+                            const float* weight,
+                            const float* bias,
+                            float* output,
+                            int rows,
+                            int in,
+                            int out,
+                            Finish finish) {
+      const bool together = kernels.linear && kernels.fused;
+      const std::size_t size = static_cast<std::size_t>(rows) * out;
+      float* target = finish == Finish::Add && !together ? branch.data() : output;
+      if (kernels.linear) {
+        gpu::opt::linear(
+            input, weight, bias, target, rows, in, out, together ? finish : Finish::Write);
+      } else {
+        gpu::linear(input, weight, bias, target, rows, in, out);
+      }
+      done(op);
+      if (!together && finish == Finish::Gelu) {
+        gpu::gelu(output, output, size);
+        done("gelu");
+      } else if (!together && finish == Finish::Add) {
+        gpu::add(output, target, size);
+        done("add");
+      }
+    };
+    const auto layer_norm = kernels.layer_norm ? gpu::opt::layer_norm : gpu::layer_norm;
     const int d = config.d_model;
     const int first_pos = cache.pos;
     const std::size_t cells = static_cast<std::size_t>(count) * d;
@@ -247,34 +278,47 @@ struct GpuEngine::Impl {
       // tenga las de otra.
       const float* previous = first_pos == 0 ? no_history.data() : cache.history(slot);
 
-      gpu::layer_norm(
-          x.data(), layer.ln1_weight.data(), layer.ln1_bias.data(), normed.data(), count, d);
+      layer_norm(x.data(), layer.ln1_weight.data(), layer.ln1_bias.data(), normed.data(), count, d);
       done("layer_norm");
-      gpu::causal_conv(normed.data(),
-                       previous,
-                       layer.conv_weight.data(),
-                       layer.conv_bias.data(),
-                       branch.data(),
-                       count,
-                       d,
-                       config.conv_width);
-      done("causal_conv");
+      if (kernels.fused) {
+        gpu::opt::causal_conv_add(normed.data(),
+                                  previous,
+                                  layer.conv_weight.data(),
+                                  layer.conv_bias.data(),
+                                  x.data(),
+                                  count,
+                                  d,
+                                  config.conv_width);
+        done("causal_conv");
+      } else {
+        gpu::causal_conv(normed.data(),
+                         previous,
+                         layer.conv_weight.data(),
+                         layer.conv_bias.data(),
+                         branch.data(),
+                         count,
+                         d,
+                         config.conv_width);
+        done("causal_conv");
+      }
       gpu::shift_history(previous, normed.data(), cache.history(slot), count, d, config.conv_width);
       done("shift_history");
-      gpu::add(x.data(), branch.data(), cells);
-      done("add");
+      if (!kernels.fused) {
+        gpu::add(x.data(), branch.data(), cells);
+        done("add");
+      }
 
-      gpu::layer_norm(
-          x.data(), layer.ln2_weight.data(), layer.ln2_bias.data(), normed.data(), count, d);
+      layer_norm(x.data(), layer.ln2_weight.data(), layer.ln2_bias.data(), normed.data(), count, d);
       done("layer_norm");
-      linear(normed.data(),
+      linear("linear_qkv",
+             normed.data(),
              layer.qkv_weight.data(),
              layer.qkv_bias.data(),
              qkv.data(),
              count,
              d,
-             3 * d);
-      done("linear_qkv");
+             3 * d,
+             Finish::Write);
       gpu::store_keys_values(qkv.data(),
                              keys,
                              values,
@@ -284,63 +328,74 @@ struct GpuEngine::Impl {
                              config.head_dim(),
                              config.context);
       done("store_kv");
-      gpu::attention_scores(qkv.data(),
+      if (kernels.attention) {
+        gpu::opt::attention(qkv.data(),
                             3 * d,
                             keys,
-                            scores.data(),
+                            values,
+                            mixed.data(),
                             count,
                             first_pos,
                             config.n_heads,
                             config.head_dim(),
                             config.context,
                             config.window);
-      done("attention_scores");
-      gpu::attention_softmax(scores.data(), count, first_pos, config.n_heads, config.window);
-      done("attention_softmax");
-      gpu::attention_mix(scores.data(),
-                         values,
-                         mixed.data(),
-                         count,
-                         first_pos,
-                         config.n_heads,
-                         config.head_dim(),
-                         config.context,
-                         config.window);
-      done("attention_mix");
-      linear(mixed.data(),
+        done("attention");
+      } else {
+        gpu::attention_scores(qkv.data(),
+                              3 * d,
+                              keys,
+                              scores.data(),
+                              count,
+                              first_pos,
+                              config.n_heads,
+                              config.head_dim(),
+                              config.context,
+                              config.window);
+        done("attention_scores");
+        gpu::attention_softmax(scores.data(), count, first_pos, config.n_heads, config.window);
+        done("attention_softmax");
+        gpu::attention_mix(scores.data(),
+                           values,
+                           mixed.data(),
+                           count,
+                           first_pos,
+                           config.n_heads,
+                           config.head_dim(),
+                           config.context,
+                           config.window);
+        done("attention_mix");
+      }
+      linear("linear_proj",
+             mixed.data(),
              layer.proj_weight.data(),
              layer.proj_bias.data(),
-             branch.data(),
+             x.data(),
              count,
              d,
-             d);
-      done("linear_proj");
-      gpu::add(x.data(), branch.data(), cells);
-      done("add");
+             d,
+             Finish::Add);
 
-      gpu::layer_norm(
-          x.data(), layer.ln3_weight.data(), layer.ln3_bias.data(), normed.data(), count, d);
+      layer_norm(x.data(), layer.ln3_weight.data(), layer.ln3_bias.data(), normed.data(), count, d);
       done("layer_norm");
-      linear(normed.data(),
+      linear("linear_fc1",
+             normed.data(),
              layer.fc1_weight.data(),
              layer.fc1_bias.data(),
              hidden.data(),
              count,
              d,
-             4 * d);
-      done("linear_fc1");
-      gpu::gelu(hidden.data(), hidden.data(), 4 * cells);
-      done("gelu");
-      linear(hidden.data(),
+             4 * d,
+             Finish::Gelu);
+      linear("linear_fc2",
+             hidden.data(),
              layer.fc2_weight.data(),
              layer.fc2_bias.data(),
-             branch.data(),
+             x.data(),
              count,
              4 * d,
-             d);
-      done("linear_fc2");
-      gpu::add(x.data(), branch.data(), cells);
-      done("add");
+             d,
+             Finish::Add);
     }
 
     cache.pos = first_pos + count;
@@ -348,10 +403,17 @@ struct GpuEngine::Impl {
     // Sin all_logits solo hace falta la ultima posicion.
     const int rows = all_logits ? count : 1;
     const float* last = x.data() + static_cast<std::size_t>(count - rows) * d;
-    gpu::layer_norm(last, ln_f_weight.data(), ln_f_bias.data(), normed.data(), rows, d);
+    layer_norm(last, ln_f_weight.data(), ln_f_bias.data(), normed.data(), rows, d);
     done("layer_norm");
-    linear(normed.data(), tok_emb.data(), nullptr, logits.data(), rows, d, config.vocab_size);
-    done("linear_logits");
+    linear("linear_logits",
+           normed.data(),
+           tok_emb.data(),
+           nullptr,
+           logits.data(),
+           rows,
+           d,
+           config.vocab_size,
+           Finish::Write);
     std::vector<float> result(static_cast<std::size_t>(rows) * config.vocab_size);
     logits.download(result.data(), result.size());
     done("download_logits");
