@@ -14,8 +14,10 @@ compilación y pruebas, el arnés de benchmarks con el script que grafica sus re
 tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
-capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos;
-cada parte del proyecto entra por su propio pull request.
+capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
+De la GPU están los primeros kernels, los de las operaciones simples, probados contra la CPU y
+medidos; faltan la atención, el KV cache y el motor que los une. Cada parte del proyecto entra
+por su propio pull request.
 
 ## Qué construye
 
@@ -190,6 +192,18 @@ mismas sumas, así que los logits son los mismos bit a bit con cualquier cantida
 operación se reparte solo si a cada hilo le toca más trabajo que lo que cuesta despertarlo:
 por eso un prompt largo usa todos los hilos y un paso de decode de una secuencia, uno solo.
 
+Los primeros kernels de GPU están en [`gpu_kernels.cu`](src/engine/gpu_kernels.cu): los
+embeddings, el LayerNorm, la convolución, la capa lineal, la GELU y la suma. Son la primera
+versión correcta de cada uno, la más directa: los lazos de afuera de la versión de CPU pasan a
+ser hilos de GPU, uno por salida, y cada hilo hace su cuenta leyendo todo de la memoria global.
+Contra esta versión se mide después cada optimización. `gpu_kernels_test` compara cada kernel
+con su versión de CPU. En la emulación tienen que dar los mismos bits. En la GPU no pueden:
+`nvcc` funde cada multiplicación con la suma que le sigue en una sola instrucción, que redondea
+una vez en lugar de dos, y `erff` es otra implementación. Ahí la prueba calcula para cada
+salida cuánto puede apartarse, a partir de cuántos redondeos caben en su cuenta, y exige que
+quede dentro; los embeddings y la suma, que no multiplican, tienen que ser idénticos también
+en la GPU.
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -207,6 +221,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `pool_bench` | Cuánto cuesta repartir un trabajo entre hilos y desde qué tamaño conviene |
 | `kernels_threads_bench` | Cuánto gana cada operación del motor al repartirse entre hilos, según las filas y la forma de repartir |
 | `engine_threads_bench` | Cuánto gana el motor entero con varios hilos, en el prefill y en el decode |
+| `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -220,6 +235,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/pool_bench --csv results/<maquina>/pool.csv
 ./build/kernels_threads_bench --csv results/<maquina>/kernels_threads.csv
 ./build/engine_threads_bench --csv results/<maquina>/engine_threads.csv
+./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
@@ -235,6 +251,13 @@ cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por cor
 `std::chrono::steady_clock`. Una operación de pocos microsegundos se repite dentro de cada corrida
 hasta que dura al menos 2 ms. El CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA,
 CPU y compilador.
+
+En la GPU cada corrida dura al menos 20 ms de lanzamientos seguidos, y antes de medir la
+tarjeta trabaja medio segundo. Hace falta porque el controlador le baja el reloj cuando tiene
+poco trabajo: tras un reposo el mismo kernel midió hasta 9,5 veces más lento, y la tarjeta
+tardó más de 200 ms de trabajo seguido en salir del reloj bajo (entrada 11 de la
+[bitácora](docs/bitacora.md)). `--min-batch-ms` cambia la duración de las corridas en los dos
+lados.
 
 `ctest` corre cada benchmark con `--quick` solo para comprobar que sigue funcionando: esos
 tiempos no valen, y los de la emulación sin GPU tampoco.
@@ -257,8 +280,8 @@ medición, tomado del CSV. Necesita `matplotlib`, que ya está en la imagen de d
 ![Tiempo de una operación sobre n elementos en un hilo de CPU, en GPU contando solo el kernel y en GPU con sus copias](results/rtx3060ti/launch_overhead.png)
 
 La primera medición, sobre una operación tan barata como `out[i] = scale * x[i] + y[i]`: lanzar
-un kernel cuesta unos 8,5 µs aunque no haga nada, y con las copias de ida y vuelta la GPU no le
-gana a un hilo de CPU en ningún tamaño.
+un kernel cuesta unos 8,5 µs aunque no haga nada (7,1 medido después, con corridas más
+largas), y con las copias de ida y vuelta la GPU no le gana a un hilo de CPU en ningún tamaño.
 
 ![Tiempo de generar un token según el contexto, con y sin KV cache, en un hilo de CPU](results/rtx3060ti/decode.png)
 
@@ -280,6 +303,17 @@ Con varios hilos, en los 8 núcleos de la misma máquina: el prompt de 256 token
 token en 34,5 ms con 16 hilos, 5,5 veces más rápido que con uno, y con 8 hilos las capas
 lineales llegan hasta 150 GFLOP/s. Un paso de decode no gana nada: repartir una operación
 cuesta entre 52 y 253 µs, según los hilos, y cada operación de un paso dura 41 o menos.
+
+![Tiempo de la capa lineal de 256 a 1024 en CPU y en su primera versión de GPU, con y sin copias](results/rtx3060ti/gpu_kernels_linear_fc1.png)
+
+Los primeros kernels de GPU, contra esa CPU. En las capas lineales, que son más del 90 % del
+tiempo del modelo, la primera versión empata con los 8 hilos cuando hay 256 filas: de 135 a
+141 GFLOP/s contra 141 a 149. Con 16 y 64 filas gana de 1,3 a 3 veces, y con una fila pierde
+contra un solo hilo, porque cada hilo de GPU hace sus productos uno tras otro y tarda 37 µs.
+La GELU gana 65 veces y la convolución 8,9; el LayerNorm, con un hilo de GPU por fila, no
+gana en ningún tamaño. Contando las copias casi nada gana: cada una cuesta unos 30 µs.
+Sumando sus kernels, un paso de decode daría 2,1 ms contra 0,54 de un hilo de CPU. Es el
+punto de partida: lo que la frena, y por dónde seguir, está en la entrada 11 de la bitácora.
 
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.

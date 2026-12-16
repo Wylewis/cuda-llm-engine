@@ -2109,3 +2109,681 @@ Límites:
 - Si hace falta un `CPU-mt` más fuerte en tamaños chicos: hilos que esperan girando antes de
   dormirse, medido contra esta versión.
 - El decode en lote, cuando exista el servidor.
+
+## 11. Los primeros kernels de GPU: desde cuántas filas conviene cada uno
+
+- **Fecha:** 2026-12-15
+- **Benchmark:** `gpu_kernels_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`results/rtx3060ti/gpu_kernels.csv`](../results/rtx3060ti/gpu_kernels.csv), y
+  los de control en [`gpu_kernels_control/`](../results/rtx3060ti/gpu_kernels_control)
+- **Figuras:** [`gpu_kernels_linear_fc1.png`](../results/rtx3060ti/gpu_kernels_linear_fc1.png),
+  [`gpu_kernels_layer_norm.png`](../results/rtx3060ti/gpu_kernels_layer_norm.png),
+  [`gpu_kernels_gelu.png`](../results/rtx3060ti/gpu_kernels_gelu.png),
+  [`gpu_kernels_outputs.png`](../results/rtx3060ti/gpu_kernels_outputs.png),
+  [`gpu_kernels_inputs.png`](../results/rtx3060ti/gpu_kernels_inputs.png) y
+  [`gpu_kernels_batch.png`](../results/rtx3060ti/gpu_kernels_batch.png)
+
+### Pregunta
+
+¿Cuánto tarda cada operación simple del modelo en su primera versión correcta para la GPU? Son
+los embeddings, el LayerNorm, la convolución, la capa lineal, la GELU y la suma. ¿Desde cuántas
+filas le gana cada una a la CPU: a un hilo, a la forma rápida de las capas lineales y a 8
+hilos? ¿Y qué queda de esa ventaja si la entrada tiene que subir a la GPU y la salida bajar?
+
+Es la versión `GPU-naive` que pide el enunciado: contra ella se mide después cada optimización.
+Quedan para el PR siguiente la atención y el KV cache.
+
+### Qué esperaba
+
+Escrito antes de ejecutar ningún kernel en la GPU. Lo que sé de la tarjeta: 38 multiprocesadores
+con lugar para 1 536 hilos cada uno, 58 368 a la vez; 448 GB por segundo de memoria y unos
+16 TFLOP/s nominales. De la entrada 1: lanzar un kernel vacío cuesta 8,5 µs, un kernel de una
+operación por elemento tarda lo mismo que uno vacío hasta 131 072 elementos, y cada copia entre
+el host y la GPU cuesta unos 26 µs fijos más lo que tarden sus bytes a 8,7 GB por segundo. Los
+tiempos de CPU son los de las entradas 7, 9 y 10.
+
+En esta versión cada salida tiene su hilo de GPU, que hace solo su cuenta leyendo todo de la
+memoria global. El LayerNorm es la excepción: tiene un hilo por fila.
+
+- **Embeddings y suma,** un hilo por elemento y como mucho 65 536 elementos: entre 8,5 y 10 µs
+  con cualquier cantidad de filas, el costo de lanzar. La CPU tarda entre 0,02 y 9,6 µs. Espero
+  que la GPU no gane en ningún tamaño de este modelo, y que con 256 filas quede cerca del
+  empate.
+- **Convolución,** un hilo por salida con 4 productos: también entre 8,5 y 10 µs. La CPU tarda
+  4,0 µs con 16 filas y 15,9 con 64: el cruce debería estar entre 16 y 64 filas, y con 256 la
+  GPU sería entre 6 y 7,5 veces más rápida.
+- **GELU,** un hilo por valor: entre 8,5 y 10 µs hasta 64 filas y entre 10 y 15 con 256, que
+  son 262 144 valores y `erff` cuesta más que una suma. La CPU tarda 4,7 µs con una fila y 20
+  con 4: cruce entre 1 y 4 filas. Con 256 filas, entre 110 y 170 veces más rápida que un hilo
+  (1 689 µs) y entre 30 y 47 que 8 hilos (474 µs).
+- **LayerNorm,** un hilo por fila que recorre sus 256 valores tres veces, uno tras otro. Un
+  hilo de GPU es mucho más lento que uno de CPU: no reordena instrucciones y cada lectura de
+  memoria le cuesta decenas de ciclos. Son 1 280 lecturas en serie; supongo entre 5 y 25 ns por
+  lectura, de 6 a 32 µs, más el lanzamiento: entre 15 y 40 µs, lo mismo con una fila que con
+  256, porque cada fila tiene su hilo y corren todos a la vez. La CPU tarda 0,42 µs con una
+  fila y 106 con 256. Espero que con una fila la GPU sea entre 35 y 95 veces más lenta, que el
+  cruce esté entre 64 y 256 filas y que con 256 gane entre 2,7 y 7 veces.
+- **Capa lineal con una fila,** la del decode. Cada hilo hace en serie los productos de su
+  salida: 256, o 1 024 en `fc2`. Espero entre 11 y 17 µs en `qkv`, `proj`, `fc1` y los logits,
+  y entre 17 y 40 en `fc2`. La forma rápida de CPU tarda 6,3 µs en `proj`, 19,9 en `qkv`, 26,3
+  en `fc1` y 25,4 en `fc2`: cerca del empate, con la GPU ganando hasta 2,4 veces en `fc1` y
+  perdiendo en `proj`. Contra la forma directa, `cpu_seq`, entre 2,5 y 15 veces más rápida.
+- **Capa lineal con 256 filas.** Entre 150 y 500 GFLOP/s, del 1 al 3 % de lo nominal de la
+  tarjeta: cada producto lee sus dos operandos de la memoria global, y los 32 hilos de un warp
+  leen 32 filas distintas de la matriz, que no están juntas. Para las capas de 67 millones de
+  productos (`fc1`, `fc2` y los logits) son entre 0,27 y 0,9 ms. Contra los 8 hilos de CPU, que
+  tardan 0,89 ms y dan 150 GFLOP/s, entre 1 y 3,3 veces; contra la forma rápida en un hilo
+  (5,4 ms), entre 6 y 20; contra `cpu_seq` (42,6 ms), entre 47 y 160.
+- **La forma de la curva de la capa lineal.** Casi plana hasta 16 filas, mientras todos los
+  hilos entran a la vez en la tarjeta (57 filas de `fc1`), y proporcional a las filas desde 64.
+  El cruce contra `CPU-mt`, entre 1 y 4 filas en todas las capas lineales.
+- **Contando las copias,** con los pesos ya en la GPU, la entrada subiendo y la salida bajando:
+  embeddings, suma, convolución y LayerNorm no ganan en ningún tamaño. La GELU gana desde 64
+  filas, y con 256 solo entre 1,3 y 2 veces contra 8 hilos: copiar los 2 MB cuesta unos 290 µs
+  y calcular, 12. Las capas lineales grandes cruzan entre 4 y 16 filas y `proj` entre 16 y 64.
+  Con 256 filas `fc1` tardaría entre 0,47 y 1,1 ms contra los 0,89 de la CPU con 8 hilos: un
+  empate.
+- **Los resultados.** Embeddings y suma hacen una sola suma por elemento: idénticos a la CPU
+  bit a bit. En las demás `nvcc` funde cada multiplicación con la suma que le sigue en una sola
+  instrucción (FMA), que redondea una vez y no dos, y `erff` es otra implementación que la de
+  la CPU: espero diferencias menores que 10⁻⁵ en las capas lineales, el LayerNorm y la
+  convolución, y que 10⁻⁶ en la GELU, siempre dentro de la cota que la prueba calcula para
+  cada salida.
+- **Lo que sumarían en el modelo.** Un paso de decode usa 75 veces estas operaciones: solo
+  lanzarlas son 0,64 ms. Sumando lo de arriba espero entre 1,0 y 1,6 ms, más que los 0,77 ms
+  que suman las mismas operaciones con `cpu_opt`: armado con estos kernels, un paso de decode
+  de una secuencia perdería contra un hilo de CPU. En un prefill de 256 tokens sumarían entre
+  5,5 y 17 ms, contra unos 21 de la CPU con 8 hilos.
+
+**Agregado después de la primera tanda de exploración** y antes de medirlo. La capa lineal con
+una fila tardó 37 µs y no los 11 a 17 que esperaba, lo mismo con 256 salidas que con 1 024, y
+140 µs en `fc2`, que tiene 1 024 entradas. Para entender por qué agregué una medición: `fc2`
+con una fila y solo sus primeras 1, 2, 4... 256 salidas. Cada hilo hace siempre los mismos
+1 024 productos, uno tras otro; cambia cuántos hilos leen a la vez, cada uno su fila de la
+matriz.
+
+- Si lo que cuesta es que los 32 hilos de un warp lean 32 lugares separados de la memoria, con
+  una sola salida tiene que tardar mucho menos: espero entre 20 y 35 µs, porque el hilo solo
+  del LayerNorm hizo 768 pasos en 20 µs. Que suba hasta unos 140 µs con 32 salidas, un warp
+  lleno, y que de 32 a 256 no cambie.
+- Si con una salida también tarda 140 µs, la explicación es otra: que cada producto espera al
+  anterior, lean lo que lean los demás hilos.
+
+**Agregado después de la segunda tanda de exploración** y antes de medirlo. El barrido de
+salidas no dio ninguna de mis dos respuestas: un hilo solo tardó 22 µs, un warp lleno 40 y no
+140, y de 32 a 256 salidas siguió subiendo hasta 140. Lo que parece costar es cada hilo que
+lee por su cuenta, unos 0,4 ns por hilo y por producto, esté en el warp que esté. Si es así,
+lo que importa es en cuántos lugares separados de la memoria leen los 32 hilos de un warp, y
+eso se puede cambiar sin tocar el kernel: `fc1` con las 256 filas y las 1 024 salidas, pero
+leyendo solo las primeras 1, 2, 4... 256 entradas, con la matriz tomada como de 1 024 por esas
+entradas. Con 16 entradas las filas que leen dos hilos vecinos están a 64 bytes y no a 1 024.
+
+- Con 256 entradas ya lo medí: 939 µs para 67 millones de productos, 14 ps por producto.
+- Si lo que se paga son las líneas de memoria distintas que toca un warp, que supongo de 128
+  bytes: con 32 entradas o más cada hilo sigue en su línea y el producto cuesta lo mismo,
+  entre 13 y 16 ps; con 16 entradas, la mitad, y el kernel entero entre 25 y 38 µs; con 8, la
+  cuarta parte, y el kernel queda en lo que cuesta lanzarlo, entre 8 y 12 µs.
+- Si con 16 y con 8 entradas el producto sigue costando 14 ps (59 y 29 µs), las líneas no son
+  lo que se paga, o son más chicas que lo que supuse y este barrido no las ve.
+
+**Agregado después de la tercera tanda de exploración** y antes de medirlo. El mismo kernel,
+`fc1` con 256 filas, midió 939 µs cuando el arnés lo lanzó de a cuatro seguidos y 2 059
+cuando lo lanzó de a uno. Repetí el benchmark con corridas de distinta duración mientras
+muestreaba el reloj de la tarjeta con `nvidia-smi`: en reposo está a 210 MHz, con
+lanzamientos sueltos a 1 680, con corridas de 2 ms entre 405 y 1 785, y con corridas de 20 ms
+entre 1 980 y 2 010, de un máximo de 2 130. El controlador baja el reloj cuando la tarjeta
+tiene poco trabajo. Para dejarlo medido agregué un barrido: `fc2` con una fila y `fc1` con
+256, con corridas de al menos 0,125, 0,5, 2, 8, 32 y 128 ms de lanzamientos seguidos, cada
+medición después de 200 ms de reposo.
+
+- Espero que el tiempo por lanzamiento baje al alargar la corrida y se aplane desde 8 o 32 ms
+  en lo que midieron con corridas de 20 ms: 140,7 y 950 µs.
+- Con un lanzamiento por corrida, 1,19 veces más, la razón entre 1 995 y 1 680 MHz: unos 167
+  y 1 130 µs.
+- Con corridas de 2 ms, cualquier valor entre 1,2 y 3,3 veces más, y distinto de una tanda a
+  otra.
+
+**Agregado después de la cuarta y la quinta tanda de exploración.** Con 200 ms de reposo el
+barrido de duración no mostró nada: un lanzamiento por corrida tardó entre 1 y 5 % más. Con
+2 s de reposo mostró mucho más de lo que esperaba: hasta 9,5 veces más, lo que va de 210 a
+1 995 MHz, y la tarjeta tardó unos 250 ms de trabajo seguido en volver a su reloj máximo.
+Cambié dos cosas antes de la tanda definitiva. El barrido descansa 2 s antes de cada medición.
+Y el arnés, antes de medir cualquier cosa en la GPU, la hace trabajar 500 ms y después usa
+corridas de 20 ms; el barrido es lo único que se mide sin ese trabajo previo. Lo que espero
+de la tanda definitiva es entonces lo que ya vi: con corridas de hasta 8 ms, entre 5 y 9,5
+veces más lento; con 32 ms, una mezcla; con 128 ms, los 141 y 950 µs de la tarjeta a pleno. Y
+que todo lo demás, medido con el trabajo previo, repita los tiempos de las exploraciones que
+salieron con el reloj alto.
+
+### Qué se compara
+
+Cada operación con 1, 4, 16, 64 y 256 filas, sobre los pesos de la primera capa del modelo
+entrenado y los mismos datos que usa `kernels_bench`:
+
+| Variante | Qué mide |
+|---|---|
+| `cpu_seq` | La operación en un hilo de CPU, en su forma directa |
+| `cpu_opt` | Solo en las capas lineales: la forma rápida de la entrada 9, en un hilo |
+| `cpu_mt` | Las capas lineales, el LayerNorm y la GELU repartidos entre 8 hilos, repartiendo siempre, como en la entrada 10 |
+| `gpu_naive` | Solo el kernel: los datos ya están en la GPU y el resultado se queda ahí |
+| `gpu_naive_e2e` | De extremo a extremo: la entrada sube desde el host, corre el kernel y la salida baja |
+
+«La mejor CPU» de cada tamaño es la más rápida de las tres primeras. Es lo que hace el motor
+`CPU-mt` de la entrada 10, que reparte entre hilos solo cuando conviene.
+
+Cómo es cada kernel, en [`gpu_kernels.cu`](../src/engine/gpu_kernels.cu):
+
+| Operación | Hilos de GPU | Qué hace cada hilo |
+|---|---|---|
+| Embeddings | Uno por elemento | Suma el valor del token y el de la posición |
+| LayerNorm | Uno por fila | Recorre la fila tres veces: la media, la varianza y la salida |
+| Convolución | Uno por salida | El bias más 4 productos; las filas anteriores a la primera las lee del historial |
+| Capa lineal | Uno por salida | Los productos de su fila de la matriz, uno tras otro. La matriz va como en `cpu_seq` y en `nn.Linear`: una fila por salida |
+| GELU | Uno por valor | Lee de un arreglo y escribe en otro |
+| Suma | Uno por valor | `y += x` |
+
+Fijo en todos: bloques de 256 hilos, todo se lee de la memoria global, FP32, `nvcc` con sus
+opciones por defecto (funde cada multiplicación con la suma que le sigue), los pesos siempre en
+la GPU, memoria del host paginable y `cudaMemcpy` síncrono.
+
+Tres mediciones más, las tres con el kernel de la capa lineal sin tocar:
+
+- **`gpu_naive_outputs`:** `fc2` con una fila y solo sus primeras 1, 2, 4... 256 salidas. Cada
+  hilo hace 1 024 productos; cambia cuántos hilos hay.
+- **`gpu_naive_inputs`:** `fc1` con 256 filas y 1 024 salidas, leyendo solo las primeras 1, 2,
+  4... 256 entradas. Cambia a qué distancia quedan en la memoria las filas de la matriz que
+  leen dos hilos vecinos.
+- **`gpu_naive_batch`:** `fc2` con una fila y `fc1` con 256, tras 2 s de reposo de la tarjeta
+  y sin el trabajo previo que hace el arnés, con corridas de al menos 0,125, 0,5, 2, 8, 32 y
+  128 ms de lanzamientos seguidos.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento. La CPU, con `std::chrono::steady_clock` y
+corridas de al menos 2 ms. La GPU, con eventos CUDA. Desde esta entrada, antes de cada
+medición de GPU la tarjeta trabaja 500 ms, y cada corrida dura al menos 20 ms de lanzamientos
+seguidos; el motivo está en «El reloj de la tarjeta». El barrido `gpu_naive_batch` es lo único
+que se mide sin eso.
+
+Son dos corridas completas con la máquina en reposo y se versiona la segunda. En la misma
+corrida el benchmark comprueba que cada salida de la GPU dista de la de CPU menos de 10⁻⁵ del
+mayor valor de esa salida, que los embeddings y la suma son idénticos, y que `cpu_opt` y
+`cpu_mt` dan lo mismo que `cpu_seq`, valor por valor.
+
+```
+./build-cuda/gpu_kernels_bench --csv results/rtx3060ti/gpu_kernels.csv
+```
+
+En la misma tanda se corrieron, sin cambios en su código, `launch_overhead_bench` de la
+entrada 1 y `kernels_threads_bench` de la entrada 10. Sus datos están en
+`results/rtx3060ti/gpu_kernels_control/`.
+
+Antes hubo cinco tandas de exploración, que no se versionan; cuento qué mostraron en «Lo que
+salió mal». En una de ellas y en la tanda definitiva se muestreó el reloj de la tarjeta con
+`nvidia-smi` desde Windows, cada 50 y cada 200 ms. Esas muestras tampoco se versionan.
+
+Antes de la tanda definitiva se comprobó dos veces que no hubiera ningún juego abierto y que
+la máquina estuviera en reposo: 1 % de CPU en promedio, con picos de hasta 5 %, y la GPU en
+0 %.
+
+### Resultado
+
+#### Los resultados de la GPU frente a los de la CPU
+
+`gpu_kernels_test` compara cada kernel con su versión de CPU sobre valores al azar. En la
+emulación exige los mismos bits, y los da. En la GPU cada salida tiene su tolerancia, que
+sale de cuántos redondeos distintos caben en su cuenta. Para la capa lineal es
+2 (n + 1) · 2⁻²⁴ por la suma de los valores absolutos de sus n productos y su bias: la cota de
+un producto escalar calculado de dos formas distintas. Las de las otras operaciones están
+explicadas en la prueba.
+
+| Operación | Valores comparados | Mayor diferencia con la CPU | Parte de su tolerancia |
+|---|---:|---:|---:|
+| Embeddings | 975 | 0 | idénticos |
+| Suma | 1 521 | 0 | idénticos |
+| LayerNorm | 26 832 | 4,8 · 10⁻⁷ | 21 % |
+| Capa lineal | 6 396 | 9,5 · 10⁻⁷ | 14 % |
+| Convolución | 3 498 | 2,4 · 10⁻⁷ | 49 % |
+| GELU | 3 042 | 2,4 · 10⁻⁷ | 23 % |
+
+Con los datos del modelo, en el benchmark, la mayor diferencia fue de 5,7 · 10⁻⁶, en los
+logits, que llegan a valer 25,9; en `fc2`, 9,5 · 10⁻⁷ sobre valores de hasta 6,9; en las
+demás operaciones, 7,2 · 10⁻⁷ o menos. `compute-sanitizer` no encontró errores de memoria en
+ninguna de las tres pruebas de GPU.
+
+#### Solo el kernel
+
+Tiempo del kernel, en microsegundos, con los datos ya en la GPU:
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| Embeddings | 7,26 | 7,36 | 7,32 | 7,36 | 7,31 |
+| Suma | 7,23 | 7,25 | 7,25 | 7,25 | 7,33 |
+| Convolución | 7,30 | 7,36 | 7,29 | 7,32 | 7,42 |
+| GELU | 7,23 | 7,29 | 7,27 | 7,30 | 7,33 |
+| LayerNorm | 16,3 | 19,3 | 29,4 | 48,9 | 168,7 |
+| `proj`, de 256 a 256 | 37,5 | 37,6 | 37,7 | 72,8 | 247,9 |
+| `qkv`, de 256 a 768 | 37,2 | 37,4 | 72,0 | 211,0 | 738,0 |
+| `fc1`, de 256 a 1 024 | 37,5 | 37,6 | 72,6 | 248,2 | 957,1 |
+| Logits, de 256 a 1 024 | 37,2 | 37,3 | 72,1 | 248,0 | 950,8 |
+| `fc2`, de 1 024 a 256 | 140,7 | 141,4 | 142,0 | 282,3 | 982,9 |
+
+La mejor CPU con las mismas filas, en microsegundos. Las que llevan asterisco son con 8 hilos;
+las demás, con uno:
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| Embeddings | 0,03 | 0,11 | 0,48 | 2,00 | 9,94 |
+| Suma | 0,02 | 0,09 | 0,37 | 1,54 | 6,27 |
+| Convolución | 0,27 | 1,06 | 4,12 | 16,7 | 66,2 |
+| GELU | 4,78 | 20,6 | 86,0 | 230,7* | 479,8* |
+| LayerNorm | 0,43 | 1,70 | 6,82 | 27,0 | 107,8 |
+| `proj` | 6,40 | 21,4 | 86,9 | 215,2* | 362,7* |
+| `qkv` | 20,3 | 64,1 | 163,0* | 336,2* | 714,0* |
+| `fc1` | 26,8 | 86,3 | 187,1* | 370,7* | 918,5* |
+| Logits | 26,9 | 86,6 | 186,6* | 378,1* | 907,9* |
+| `fc2` | 25,9 | 85,4 | 203,4* | 372,6* | 899,5* |
+
+Cuántas veces más rápido que esa CPU es el kernel de GPU. Por debajo de 1 gana la CPU:
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| Embeddings | 0,00 | 0,02 | 0,07 | 0,27 | 1,36 |
+| Suma | 0,00 | 0,01 | 0,05 | 0,21 | 0,86 |
+| Convolución | 0,04 | 0,14 | 0,57 | 2,28 | 8,92 |
+| GELU | 0,66 | 2,83 | 11,8 | 31,6 | 65,4 |
+| LayerNorm | 0,03 | 0,09 | 0,23 | 0,55 | 0,64 |
+| `proj` | 0,17 | 0,57 | 2,30 | 2,96 | 1,46 |
+| `qkv` | 0,55 | 1,72 | 2,26 | 1,59 | 0,97 |
+| `fc1` | 0,71 | 2,30 | 2,58 | 1,49 | 0,96 |
+| Logits | 0,72 | 2,32 | 2,59 | 1,52 | 0,95 |
+| `fc2` | 0,18 | 0,60 | 1,43 | 1,32 | 0,92 |
+
+En la otra corrida cada operación gana y pierde con las mismas filas, y con 256 filas las
+capas lineales quedan entre 0,92 y 0,97 veces, salvo `proj`, con 1,45.
+
+Las capas lineales con 256 filas, en GFLOP/s:
+
+| Capa | `cpu_seq` | `cpu_opt` | `cpu_mt`, 8 hilos | `gpu_naive` |
+|---|---:|---:|---:|---:|
+| `qkv` | 3,10 | 24,7 | 141,0 | 136,4 |
+| `proj` | 3,10 | 24,6 | 92,5 | 135,3 |
+| `fc1` | 3,11 | 24,3 | 146,1 | 140,2 |
+| `fc2` | 2,82 | 24,6 | 149,2 | 136,6 |
+| Logits | 3,10 | 24,3 | 147,8 | 141,2 |
+
+`fc1` en la GPU da 14,0 GFLOP/s con una fila, 55,8 con 4, 115,5 con 16, 135,2 con 64 y 140,2
+con 256: desde 64 filas casi no rinde más por tener más trabajo.
+
+![Tiempo de la capa lineal de 256 a 1024 en CPU y en su primera versión de GPU, con y sin copias](../results/rtx3060ti/gpu_kernels_linear_fc1.png)
+
+Los dos ejes son logarítmicos. El kernel de GPU tarda lo mismo con 1 fila que con 4, cruza a
+la forma rápida de CPU entre 1 y 4 filas y queda por debajo de las dos CPU hasta 64. Con 256
+filas la GPU y los 8 hilos se juntan, y la GPU con sus copias queda un 30 % más arriba.
+
+![Tiempo del LayerNorm en CPU y en su primera versión de GPU, con un hilo de GPU por fila](../results/rtx3060ti/gpu_kernels_layer_norm.png)
+
+El LayerNorm de GPU queda por encima de un hilo de CPU en todos los tamaños. No es plano:
+tarda 10 veces más con 256 filas que con una.
+
+![Tiempo de la GELU en CPU y en su primera versión de GPU, con y sin copias](../results/rtx3060ti/gpu_kernels_gelu.png)
+
+La GELU es el caso contrario: el kernel tarda lo mismo con 1 024 valores que con 262 144.
+
+#### Contando las copias
+
+Tiempo de extremo a extremo, en microsegundos: sube la entrada, corre el kernel y baja la
+salida.
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| Embeddings | 63,7 | 63,2 | 66,0 | 68,7 | 84,4 |
+| Suma | 92,0 | 94,8 | 94,7 | 101,0 | 184,4 |
+| Convolución | 93,2 | 85,5 | 90,8 | 102,2 | 134,9 |
+| GELU | 65,2 | 59,0 | 67,6 | 136,0 | 299,0 |
+| LayerNorm | 81,0 | 81,2 | 93,7 | 121,0 | 316,5 |
+| `proj` | 100,2 | 100,2 | 101,5 | 146,9 | 401,0 |
+| `qkv` | 100,0 | 101,0 | 141,5 | 308,5 | 961,9 |
+| `fc1` | 100,3 | 101,0 | 143,5 | 356,1 | 1 214,7 |
+| Logits | 99,9 | 101,0 | 143,3 | 353,1 | 1 207,6 |
+| `fc2` | 205,1 | 206,1 | 211,6 | 417,2 | 1 221,6 |
+
+Cuántas veces más rápido que la mejor CPU:
+
+| Operación | 1 fila | 4 | 16 | 64 | 256 |
+|---|---:|---:|---:|---:|---:|
+| Embeddings | 0,00 | 0,00 | 0,01 | 0,03 | 0,12 |
+| Suma | 0,00 | 0,00 | 0,00 | 0,02 | 0,03 |
+| Convolución | 0,00 | 0,01 | 0,05 | 0,16 | 0,49 |
+| GELU | 0,07 | 0,35 | 1,27 | 1,70 | 1,60 |
+| LayerNorm | 0,01 | 0,02 | 0,07 | 0,22 | 0,34 |
+| `proj` | 0,06 | 0,21 | 0,86 | 1,47 | 0,90 |
+| `qkv` | 0,20 | 0,63 | 1,15 | 1,09 | 0,74 |
+| `fc1` | 0,27 | 0,86 | 1,30 | 1,04 | 0,76 |
+| Logits | 0,27 | 0,86 | 1,30 | 1,07 | 0,75 |
+| `fc2` | 0,13 | 0,41 | 0,96 | 0,89 | 0,74 |
+
+Con una fila, las operaciones que copian una vez en cada sentido tardan entre 56 y 65 µs más
+que su kernel: unos 30 µs por copia. Con 256 filas la diferencia es de 257 µs en `fc1`
+(256 KB de subida y 1 MB de bajada), de 292 µs en la GELU (1 MB en cada sentido) y de 148 µs
+en el LayerNorm (256 KB en cada sentido).
+
+#### Por qué una capa lineal de una fila tarda 37 µs
+
+Con una fila la capa tarda lo mismo con 256 salidas que con 768 o con 1 024: entre 37,2 y
+37,5 µs. Con 1 024 entradas, 140,7. No depende de cuántos hilos hay sino de cuántos productos
+hace cada uno: 0,134 µs por producto.
+
+`fc2` con una fila y solo sus primeras salidas. Cada hilo hace 1 024 productos:
+
+| Salidas | Tiempo | Por producto de cada hilo |
+|---:|---:|---:|
+| 1 | 22,40 µs | 21,9 ns |
+| 2 | 22,44 µs | 21,9 ns |
+| 4 | 22,66 µs | 22,1 ns |
+| 8 | 23,59 µs | 23,0 ns |
+| 16 | 27,15 µs | 26,5 ns |
+| 32 | 41,18 µs | 40,2 ns |
+| 64 | 53,00 µs | 51,8 ns |
+| 128 | 76,39 µs | 74,6 ns |
+| 256 | 141,73 µs | 138,4 ns |
+
+![Tiempo en la GPU de la capa lineal de 1024 entradas con una fila, según cuántas salidas calcula](../results/rtx3060ti/gpu_kernels_outputs.png)
+
+Un hilo solo hace un producto cada 21,9 ns. El hilo solo del LayerNorm de una fila va al mismo
+ritmo: 16,3 µs para sus 768 pasos, 21,3 ns cada uno. Con más hilos el paso de todos se alarga:
+de 16 a 32 hilos, que son un mismo warp, 0,86 ns por cada hilo que se agrega; de 32 a 128,
+0,36; de 128 a 256, 0,50. Los 256 hilos son un solo bloque, y un bloque corre en un solo
+multiprocesador de los 38.
+
+`fc1` con 256 filas y 1 024 salidas, leyendo solo sus primeras entradas. La matriz se toma
+como de 1 024 filas por esas entradas, así que las filas que leen dos hilos vecinos quedan a
+4 bytes por entrada:
+
+| Entradas | Distancia entre hilos vecinos | Tiempo | Por producto |
+|---:|---:|---:|---:|
+| 1 | 4 bytes | 7,91 µs | 30,2 ps |
+| 2 | 8 bytes | 8,13 µs | 15,5 ps |
+| 4 | 16 bytes | 8,67 µs | 8,27 ps |
+| 8 | 32 bytes | 11,97 µs | 5,71 ps |
+| 16 | 64 bytes | 33,33 µs | 7,95 ps |
+| 32 | 128 bytes | 121,4 µs | 14,47 ps |
+| 64 | 256 bytes | 240,5 µs | 14,33 ps |
+| 128 | 512 bytes | 478,7 µs | 14,27 ps |
+| 256 | 1 024 bytes | 963,4 µs | 14,36 ps |
+
+![Tiempo en la GPU de la capa lineal de 256 filas y 1024 salidas, según cuántas entradas lee cada hilo](../results/rtx3060ti/gpu_kernels_inputs.png)
+
+Desde 32 entradas el producto cuesta lo mismo, entre 14,3 y 14,5 ps, y el tiempo crece en
+proporción a las entradas. Con 16 cuesta 7,95 ps, el 55 %. Con 8 o menos el kernel está cerca
+de los 7,3 µs que cuesta lanzarlo y el tiempo por producto ya no dice nada del producto.
+
+Los dos barridos dan el mismo número por caminos distintos. 14,3 ps por producto en toda la
+tarjeta son 0,54 ns por producto en cada uno de sus 38 multiprocesadores; en el barrido de
+salidas, cada hilo que se agrega a un multiprocesador le suma entre 0,36 y 0,50 ns a cada
+paso.
+
+#### El LayerNorm
+
+Tiene un hilo por fila, así que 256 filas son 256 hilos: un bloque, en un multiprocesador. Los
+otros 37 no trabajan. Con una fila da un paso cada 21,3 ns; con 256, cada 220 ns. Por eso
+tarda 16,3 µs con una fila y 168,7 con 256, contra los 107,8 de un hilo de CPU.
+
+#### El reloj de la tarjeta
+
+Lo que mostró `nvidia-smi` mientras corría el benchmark:
+
+| Qué hacía la tarjeta | Estado | Reloj |
+|---|---|---:|
+| Nada | P8 | 210 MHz |
+| Lanzamientos de a uno, esperando cada uno | P2 | 1 680 MHz |
+| Corridas de 2 ms | de P8 a P2 | de 405 a 1 995 MHz, casi siempre 1 680 o menos |
+| Corridas de 20 ms | P2 | de 1 980 a 2 010 MHz |
+
+El máximo que informa es 2 130 MHz. Arriba, antes de medir, anoté 1 785 como el mayor reloj
+con corridas de 2 ms; al contar todas las muestras hubo algunas en 1 995. En la tanda
+definitiva, mientras corría `gpu_kernels_bench`, la mediana de las muestras fue 1 980 MHz y el
+máximo 2 010; el 68 % quedó en 1 950 o más (72 % en la otra corrida), y el resto son los
+ratos en que el benchmark mide la CPU, copia o descansa. La tarjeta llegó a 77 °C.
+
+Los mismos dos kernels tras 2 s de reposo, sin el trabajo previo del arnés. «Veces» es contra
+lo que tardan en la medición principal, 140,7 y 957,1 µs:
+
+| Corrida de al menos | `fc2`, 1 fila: lanzamientos | Mediana | Veces | `fc1`, 256 filas: lanzamientos | Mediana | Veces |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0,125 ms | 1 | 694 µs | 4,93 | 1 | 4 836 µs | 5,05 |
+| 0,5 ms | 1 | 1 333 µs | 9,47 | 1 | 6 292 µs | 6,57 |
+| 2 ms | 2 | 1 331 µs | 9,46 | 1 | 6 287 µs | 6,57 |
+| 8 ms | 8 | 849 µs | 6,04 | 1 | 5 989 µs | 6,26 |
+| 32 ms | 32 | 167,2 µs | 1,19 | 4 | 1 125,8 µs | 1,18 |
+| 128 ms | 1 024 | 140,7 µs | 1,00 | 64 | 944,2 µs | 0,99 |
+
+![Tiempo de un kernel tras 2 s de reposo de la GPU, según cuánto dura cada corrida de lanzamientos seguidos](../results/rtx3060ti/gpu_kernels_batch.png)
+
+Las bandas de la figura son anchas porque dentro de una misma medición hay corridas lentas y
+rápidas: en `fc1` con corridas de 32 ms la mediana es 1 126 µs y el tercer cuartil, 5 983. En
+la otra corrida completa las filas de 0,125 a 8 ms de `fc1` dieron 3 590, 8 982, 5 714 y
+8 980 µs: entre 3,8 y 9,4 veces, en otro orden. Las de 32 y 128 ms repitieron, 1 121 y
+948 µs.
+
+Las razones coinciden con relojes que aparecen en las muestras: 9,47 veces es lo que va de
+210 a 1 995 MHz, 4,93 lo que va de 405, y 1,19 lo que va de 1 680.
+
+De la tabla sale también cuánto tarda la tarjeta en salir del reloj bajo. En `fc2` con
+corridas de 8 ms, la calibración y el calentamiento son unos 50 ms de trabajo y las 20
+corridas medidas otros 150: todas quedaron a 6 veces o más. Con corridas de 32 ms la medición
+empieza tras unos 210 ms de trabajo y casi todas sus corridas ya están a 1,19 veces. El salto
+está entonces entre los 200 y los 260 ms de trabajo seguido, y llegar al reloj máximo lleva
+más: por eso el arnés hace trabajar a la tarjeta 500 ms antes de calibrar.
+
+Con el trabajo previo de 500 ms y corridas de 20 ms, que es como se midió todo lo demás, el
+rango entre cuartiles de `gpu_naive` es de 0,07 % de la mediana en la fila típica y de 2,6 %
+en la peor. Queda un margen que no se va: el reloj alto se mueve entre 1 980 y 2 010 MHz, y
+el mismo kernel, `fc1` con 256 filas, midió 957,1 µs en la medición principal, 963,4 en el
+barrido de entradas y 944,2 en la corrida de 128 ms. Son 2 % entre la menor y la mayor.
+
+#### Los controles
+
+`launch_overhead_bench`, el de la entrada 1, medido ahora con el arnés nuevo:
+
+| | Entrada 1 | Ahora |
+|---|---:|---:|
+| Lanzar un kernel vacío | 8,47 µs | 7,09 µs |
+| Kernel hasta 131 072 elementos | de 8,4 a 8,8 µs | de 7,1 a 7,3 µs |
+| Kernel con 2²⁴ elementos | 488,2 µs | 483,1 µs |
+| Con copias | | entre 5,8 % menos y 5,8 % más |
+| `cpu_seq` hasta 2¹⁹ elementos | | entre 5 y 23 % menos |
+| `cpu_seq` desde 2²⁰ | | entre 2,3 % menos y 4,6 % más |
+
+Con las corridas largas cada lanzamiento cuesta 7,1 µs y no 8,5. Los kernels grandes miden lo
+mismo, 1 % menos. Lo que no esperaba es el cambio de `cpu_seq` en los tamaños chicos: nada de
+este PR toca ese lazo.
+
+`kernels_threads_bench`, el de la entrada 10: en las 400 filas la mediana cambió 1,4 % en la
+fila típica. Con un hilo, 1,2 % en la típica y 5,1 % o menos en todas salvo una, `fc2` con 4
+filas, con 12,9 %. Con 8 hilos, 2,2 % en la típica y 44 % en la peor, `fc2` por salidas con
+256 filas.
+
+Los tiempos de CPU de este benchmark contra los de `kernels_opt.csv` de la entrada 9: las
+capas lineales cambian 1,75 % en la fila típica y 3,1 % como mucho. Los embeddings con 4, 16
+y 64 filas, que duran 2 µs o menos, tardan entre 11 y 20 % más.
+
+#### Dispersión
+
+Rango entre cuartiles como porcentaje de la mediana, en la fila típica y en la peor, y cuánto
+cambió la mediana de una corrida completa a la otra:
+
+| Variante | Rango típico | El peor | Entre corridas, típico | El peor |
+|---|---:|---:|---:|---:|
+| `cpu_seq` | 0,79 % | 12,2 % | 0,37 % | 7,1 % |
+| `cpu_opt` | 0,81 % | 4,0 % | 0,58 % | 2,2 % |
+| `cpu_mt` | 1,62 % | 20,8 % | 1,03 % | 4,0 % |
+| `gpu_naive` | 0,07 % | 2,6 % | 0,38 % | 5,1 % |
+| `gpu_naive_e2e` | 0,93 % | 6,0 % | 0,64 % | 9,6 % |
+| `gpu_naive_outputs` | 0,06 % | 0,3 % | 0,04 % | 0,1 % |
+| `gpu_naive_inputs` | 0,02 % | 2,8 % | 0,22 % | 1,6 % |
+
+Los peores casos de `gpu_naive` son kernels de 7 µs, que no miden la tarjeta sino lo que
+tarda el host en lanzarlos. El peor de `cpu_mt` es `fc2` con 256 filas: contra una CPU que
+varía así, una diferencia de 3 a 8 % con 256 filas es un empate.
+
+#### Lo que sumarían en el modelo
+
+El modelo usa estas operaciones 75 veces por pasada. Sumando sus medianas, sin la atención ni
+el KV cache:
+
+| | `cpu_seq` | `cpu_opt` | La mejor CPU | `gpu_naive` |
+|---|---:|---:|---:|---:|
+| Prefill de 256 tokens | 817,0 ms | 111,6 ms | 22,7 ms | 20,9 ms |
+| Paso de decode | 3,38 ms | 0,54 ms | 0,54 ms | 2,09 ms |
+
+Es una cuenta, no una medición. En el paso de decode de GPU, `fc2` se lleva 0,84 ms, el 40 %;
+las otras tres capas lineales de cada capa, 0,67 ms; el LayerNorm, 0,31; las 18 sumas, 0,13.
+Solo lanzar los 75 kernels, a 7,1 µs, son 0,53 ms. En el prefill las capas lineales son el
+84 % y el LayerNorm el 14,5 %.
+
+#### Lo que salió mal
+
+- **La tabla de cruces suponía una sola frontera.** El benchmark buscaba desde cuántas filas
+  ganaba la GPU «de ahí en adelante», y para las capas lineales contestaba que nunca, porque
+  con 256 filas pierde por poco. Ahora dice con qué filas gana.
+- **El mismo kernel midió 939 y 2 059 µs.** En la tercera exploración `fc1` con 256 filas dio
+  2 059 µs, con un rango entre cuartiles de 0,2 %. El arnés lo había lanzado de a uno por
+  corrida, porque al calibrar un lanzamiento pasó de los 2 ms; en las dos tandas anteriores lo
+  había lanzado de a cuatro. Repetí el benchmark con corridas de 0, 2 y 20 ms: con 2 ms `fc2` con
+  256 filas llegó a 3 243 µs, 3,3 veces lo que mide a pleno. Ahí miré el reloj.
+- **Las primeras exploraciones se midieron con corridas de 2 ms.** La mayoría de sus filas
+  salió con el reloj alto y coincide con la tanda definitiva, pero no todas: el LayerNorm de
+  una fila dio 19,7 µs y son 16,3.
+- **El barrido de duración con 200 ms de reposo no mostró nada.** Después de trabajar un buen
+  rato, la tarjeta no baja el reloj en 200 ms. Con 2 s sí.
+- **Mis dos explicaciones de los 37 µs eran malas.** Ni «lo que cuesta es el warp lleno» ni
+  «cada producto espera al anterior»: el costo crece con cada hilo, también más allá de un
+  warp. El barrido de entradas lo agregué después de ver eso.
+- **La GELU de GPU no trabaja en el lugar como la de CPU.** Medirla sola en el lugar es
+  aplicarla una y otra vez sobre su propio resultado, y la entrada 10 mostró que su costo en
+  CPU depende de los valores. El kernel lee de un arreglo y escribe en otro, que puede ser el
+  mismo.
+- **Una figura salió con rótulos encimados.** En la del reloj había dibujado como líneas
+  horizontales los tiempos a pleno, y sus rótulos caían sobre una de las series. Las quité:
+  los dos valores están en la tabla.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Embeddings y suma, solo el kernel | de 8,5 a 10 µs; no ganan; cerca del empate con 256 filas | de 7,2 a 7,4 µs; con 256 filas los embeddings ganan 1,36 veces y la suma pierde, 0,86 |
+| Convolución | de 8,5 a 10 µs; cruce entre 16 y 64 filas; de 6 a 7,5 veces con 256 | 7,3 a 7,4 µs; pierde con 16 y gana con 64; 8,9 veces con 256 |
+| GELU | hasta 10 µs con 64 filas y de 10 a 15 con 256; cruce entre 1 y 4 | 7,2 a 7,3 µs en todos los tamaños; pierde con 1 fila y gana con 4 |
+| GELU con 256 filas | de 110 a 170 veces contra un hilo; de 30 a 47 contra 8 | 240 y 65 veces |
+| LayerNorm | de 15 a 40 µs, igual con 1 fila que con 256 | 16,3 µs con una y 168,7 con 256 |
+| LayerNorm contra la CPU | con una fila, de 35 a 95 veces más lento; cruce entre 64 y 256; con 256 gana de 2,7 a 7 veces | con una fila, 38 veces más lento; no gana nunca; con 256 queda en 0,64 |
+| Capa lineal con una fila | de 11 a 17 µs; `fc2`, de 17 a 40 | de 37,2 a 37,5 µs; `fc2`, 140,7 |
+| Con una fila, contra `cpu_opt` | cerca del empate; hasta 2,4 veces en `fc1` | pierde en todas: de 0,17 a 0,72 |
+| Con una fila, contra `cpu_seq` | de 2,5 a 15 veces | de 1,1 a 4,6 |
+| Capa lineal con 256 filas | de 150 a 500 GFLOP/s; de 0,27 a 0,9 ms las de 67 millones de productos | de 135 a 141 GFLOP/s; de 0,95 a 0,98 ms |
+| Con 256 filas, contra 8 hilos | de 1 a 3,3 veces | de 0,92 a 0,97; `proj`, 1,46 |
+| Con 256 filas, contra `cpu_opt` y `cpu_seq` | de 6 a 20 y de 47 a 160 veces | de 5,5 a 5,8 y de 44 a 48 |
+| La forma de la curva | plana hasta 16 filas; proporcional desde 64 | plana hasta 4; con 16, el doble; de 64 a 256 crece 3,9 veces |
+| Cruce de las capas lineales contra `CPU-mt` | entre 1 y 4 filas, y de ahí en adelante | `qkv`, `fc1` y los logits ganan con 4, 16 y 64 filas y pierden con 256; `fc2`, con 16 y 64; `proj`, desde 16 |
+| Con copias: embeddings, suma, convolución y LayerNorm | no ganan | no ganan |
+| GELU con copias | gana desde 64 filas; con 256, de 1,3 a 2 veces | gana desde 16; 1,70 con 64 y 1,60 con 256 |
+| Capas lineales con copias | cruce entre 4 y 16; `proj`, entre 16 y 64 | `qkv`, `fc1` y los logits ganan solo con 16 y 64 filas, de 1,04 a 1,30 veces; `proj` solo con 64, 1,47; `fc2` nunca |
+| `fc1` con 256 filas y copias | de 0,47 a 1,1 ms, un empate | 1,21 ms: 0,76 veces |
+| Diferencias con la CPU | menos de 10⁻⁵, y de 10⁻⁶ en la GELU; embeddings y suma idénticos | 5,7 · 10⁻⁶ como mucho, y 2,4 · 10⁻⁷ en la GELU; idénticos |
+| Suma de un paso de decode | de 1,0 a 1,6 ms, contra 0,77 de `cpu_opt` | 2,09 ms contra 0,54 |
+| Suma de un prefill de 256 | de 5,5 a 17 ms, contra 21 de 8 hilos | 20,9 ms contra 22,7 |
+| `fc2` con una salida | de 20 a 35 µs | 22,4 µs |
+| `fc2` con 32 salidas, y de 32 a 256 | unos 140 µs, y sin cambio | 41,2 µs, y sube hasta 141,7 |
+| `fc1` leyendo 32 entradas o más | de 13 a 16 ps por producto | de 14,3 a 14,5 |
+| `fc1` leyendo 16 y 8 entradas | la mitad, de 25 a 38 µs; de 8 a 12 µs | 7,95 ps, 33,3 µs; 12,0 µs |
+| Tras 2 s de reposo, corridas de hasta 8 ms | de 5 a 9,5 veces más lento | de 4,9 a 9,5 |
+| Tras 2 s de reposo, corridas de 32 y de 128 ms | una mezcla; 141 y 950 µs | 1,18 a 1,19 veces de mediana, con corridas a más de 6; 140,7 y 944 µs |
+
+- **La primera versión de GPU empata con los 8 hilos de la CPU en lo que más pesa.** Las
+  capas lineales son más del 90 % del tiempo del modelo. Con 256 filas la GPU da de 135 a
+  141 GFLOP/s y la CPU con 8 hilos de 141 a 149: menos del 1 % de lo nominal de la tarjeta.
+- **La GPU gana en el medio.** Con una fila pierde contra un hilo de CPU, porque cada hilo de
+  GPU hace sus 256 productos uno tras otro y tarda 37 µs. Con 16 y con 64 filas gana en las
+  cinco capas, de 1,3 a 3 veces, y con 4 filas en tres de ellas. Con 256 la CPU la alcanza: a
+  la CPU cada fila más le sigue rindiendo, y la GPU está saturada desde 64.
+- **Solo dos operaciones ganan con claridad:** la GELU, 65 veces con 256 filas, y la
+  convolución, 8,9. Son las que hacen poco por salida y no leen nada desordenado. Pesan poco
+  en el modelo.
+- **El LayerNorm no gana nunca.** Un hilo por fila pone todas las filas en un solo
+  multiprocesador, y ese hilo recorre su fila tan en serie como la CPU, pero más despacio.
+- **Con las copias casi nada gana.** Cada copia cuesta unos 32 µs aunque lleve una fila. Solo
+  la GELU y las capas lineales de 16 y 64 filas quedan por encima de la CPU, y por poco.
+- **Las operaciones de un elemento por hilo tardan lo que cuesta lanzarlas.** Embeddings,
+  suma, convolución y GELU: entre 7,2 y 7,4 µs con cualquier cantidad de filas.
+- **Qué frena a la capa lineal.** Es interpretación mía, a partir de los dos barridos: cada
+  hilo que lee por su cuenta un lugar de la memoria le cuesta a su multiprocesador cerca de
+  medio nanosegundo, y cuando los 32 hilos de un warp leen de menos líneas de 128 bytes el
+  producto cuesta en proporción menos. En esta versión cada hilo lee su propia fila de la
+  matriz, a 1 024 bytes de la de su vecino. No lo comprobé con contadores.
+- **El reloj de la tarjeta cambia lo que se mide.** En reposo baja a 210 MHz y tras 2 s el
+  mismo kernel tarda hasta 9,5 veces más, durante las primeras décimas de segundo.
+
+En qué me equivoqué:
+
+- **Creí que los hilos de una misma operación no se estorbaban.** Acerté lo que tarda un hilo
+  solo, 22 ns por paso, y supuse que con 256 hilos cada uno iría igual. Van unas 6 veces más
+  despacio. De ahí salen los 37 µs en lugar de 11 a 17, y los 141 de `fc2`.
+- **Creí que las 256 filas del LayerNorm corrían en toda la tarjeta.** Corren en un
+  multiprocesador de 38.
+- **Busqué un cruce y hay dos.** No preví que la CPU con 8 hilos alcanzara a la GPU con 256
+  filas.
+- **Sobrestimé esta versión con 256 filas.** Esperaba de 150 a 500 GFLOP/s y quedó debajo del
+  mínimo.
+- **Subestimé la GELU.** Con 262 144 valores tarda lo mismo que un kernel vacío.
+- **No sabía que el reloj de la tarjeta cambiaba,** ni que tardaba tanto en volver.
+
+Qué significa para el proyecto:
+
+- **`GPU-naive` queda definida y medida.** Contra estos números se mide cada optimización.
+- **Los datos dicen por dónde empezar a optimizar.** Primero, que los hilos de un warp lean
+  juntos: la matriz traspuesta, como la que ya usa `cpu_opt`. Segundo, un LayerNorm que
+  reparta la fila entre los hilos de un bloque. Tercero, lanzar menos kernels por paso: solo
+  lanzar los 75 son 0,53 ms, lo mismo que tarda la CPU en hacer todas esas operaciones.
+- **Armado con estos kernels, un paso de decode de una secuencia perdería contra un hilo de
+  CPU,** por unas 4 veces. Es una previsión: se mide con el motor.
+- **Los datos tienen que quedarse en la GPU,** como ya decía la entrada 1.
+- **El arnés mide la GPU de otra manera desde ahora:** 500 ms de trabajo previo y corridas de
+  20 ms. De la entrada 1 cambia el costo de lanzar un kernel, 7,1 µs y no 8,5; sus tiempos de
+  kernels grandes se sostienen.
+- **Un servidor que estuvo 2 s sin peticiones atiende la siguiente con la tarjeta a 210 MHz.**
+  Hasta 9,5 veces más lenta durante las primeras décimas de segundo. Habrá que medirlo con el
+  servidor.
+
+Límites:
+
+- Una sola tarjeta, bajo WSL 2 y con el controlador de Windows, que es quien decide el reloj.
+  En la T4 de Colab puede ser distinto.
+- La explicación de las lecturas separadas sale de dos barridos y no de contadores: `ncu` no
+  funciona bajo WSL.
+- Solo los tamaños del modelo entrenado: hasta 256 filas y matrices de hasta 1 MB.
+- El tiempo de un kernel es el de muchos lanzamientos iguales seguidos. En el motor los
+  kernels se alternan.
+- Las copias son síncronas y desde memoria paginable.
+- `cpu_mt` se midió con 8 hilos y repartiendo siempre; «la mejor CPU» es el mínimo de las
+  formas medidas, no una medición del motor.
+- Lo que sumarían las operaciones en el modelo es una cuenta, y no incluye la atención.
+- Los bloques son de 256 hilos; no probé otros tamaños.
+- La cota de `erff` que usa la prueba es la que documenta CUDA, que sale de pruebas y no está
+  garantizada; por eso la tolerancia de la GELU deja margen.
+- No sé por qué cambió `cpu_seq` en `launch_overhead_bench`. Ese lazo está en un archivo
+  `.cu`, que `nvcc` compila sin `-falign-loops=64`; mi sospecha, sin comprobar, es la del lazo
+  de la entrada 9: dónde quedó en el ejecutable.
+
+### Siguiente
+
+- La atención en la GPU y el prefill completo, comparado con PyTorch.
+- El KV cache y el paso de decode en la GPU: ahí se mide lo que aquí es una cuenta.
+- La capa lineal optimizada, un paso por vez. El primero es la matriz traspuesta: si lo que
+  se paga son las líneas de memoria, con los 32 hilos de un warp leyendo 32 valores seguidos
+  el producto tiene que costar varias veces menos.
+- Un LayerNorm con un bloque por fila.
+- Repetir todo en la T4 de Colab, y mirar ahí el reloj.
+- Pasar el lazo de CPU de `launch_overhead_bench` a un archivo `.cpp`.
+- Medir en el servidor la primera petición tras un reposo.

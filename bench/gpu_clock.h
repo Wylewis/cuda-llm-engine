@@ -1,9 +1,13 @@
 #pragma once
 
 // Reloj y entorno de GPU para el arnes. Con nvcc mide con eventos CUDA, como
-// pide el enunciado. La emulacion no tiene eventos y sus lanzamientos son
-// sincronos, asi que ahi se usa el reloj de CPU.
+// pide el enunciado. Antes de medir hace trabajar a la tarjeta gpu_ramp_us, y
+// cada corrida dura gpu_min_batch_us, mas que en CPU: asi se mide con el reloj
+// de la tarjeta al maximo y no con el que le dejo el reposo anterior. La
+// emulacion no tiene eventos y sus lanzamientos son sincronos, asi que ahi se
+// usa el reloj de CPU sin cambios.
 
+#include <chrono>
 #include <cstdio>
 #include <string>
 
@@ -19,7 +23,23 @@ Stats measure_gpu(const Options& options, Operation&& operation) {
   cudaEvent_t stop;
   CHECK(cudaEventCreate(&start));
   CHECK(cudaEventCreate(&stop));
-  const Stats stats = measure(options, [&](long iterations) {
+  // De a varios lanzamientos seguidos: si se esperara tras cada uno, la
+  // tarjeta veria ratos sin trabajo y no llegaria a su reloj maximo.
+  constexpr int RAMP_BURST = 4;
+  const auto ramp_start = std::chrono::steady_clock::now();
+  const auto ramp_us = [&] {
+    const auto elapsed = std::chrono::steady_clock::now() - ramp_start;
+    return std::chrono::duration<double, std::micro>(elapsed).count();
+  };
+  while (ramp_us() < options.gpu_ramp_us) {
+    for (int i = 0; i < RAMP_BURST; ++i) {
+      operation();
+    }
+    CHECK(cudaDeviceSynchronize());
+  }
+  Options sustained = options;
+  sustained.min_batch_us = options.gpu_min_batch_us;
+  const Stats stats = measure(sustained, [&](long iterations) {
     CHECK(cudaEventRecord(start));
     for (long i = 0; i < iterations; ++i) {
       operation();

@@ -129,6 +129,8 @@ void test_parse_options() {
   EXPECT_TRUE(options.runs == 12);
   EXPECT_TRUE(options.warmup == 3);
   EXPECT_TRUE(near(options.min_batch_us, 500.0));
+  // Pedir una duracion la fija tambien para las corridas de GPU.
+  EXPECT_TRUE(near(options.gpu_min_batch_us, 500.0));
   EXPECT_TRUE(options.csv_path == "out.csv");
   EXPECT_TRUE(!options.quick);
 }
@@ -152,6 +154,10 @@ void test_parse_extra_options() {
   EXPECT_TRUE(corpus_path == "data/otro.txt");
   EXPECT_TRUE(untouched == "igual");
   EXPECT_TRUE(options.runs == 5);
+  // Sin pedir una duracion, las corridas de GPU duran diez veces las de CPU.
+  EXPECT_TRUE(near(options.min_batch_us, 2000.0));
+  EXPECT_TRUE(near(options.gpu_min_batch_us, 20000.0));
+  EXPECT_TRUE(near(options.gpu_ramp_us, 500000.0));
 }
 
 void test_quick_mode_runs_the_minimum() {
@@ -164,6 +170,8 @@ void test_quick_mode_runs_the_minimum() {
   const bench::Stats stats = bench::measure(options, clock);
 
   EXPECT_TRUE(options.quick);
+  EXPECT_TRUE(near(options.gpu_min_batch_us, 0.0));
+  EXPECT_TRUE(near(options.gpu_ramp_us, 0.0));
   EXPECT_TRUE(stats.iterations == 1);
   EXPECT_TRUE(stats.runs == 3);
   // 1 de arranque, 1 de calentamiento y 3 medidas, sin calibrar.
