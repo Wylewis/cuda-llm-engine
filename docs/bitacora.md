@@ -3588,3 +3588,102 @@ En total, desde la primera versión: el prefill de 256 tokens, 7,2 veces más r�
 
 - Elegir el token en la GPU y hacer un paso para varias secuencias a la vez.
 - Cuadrados más chicos en `registers` para `fc2`, que con 256 filas es la operación más larga.
+
+## 16. Elegir el próximo token: en la CPU o en la GPU
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `gpu_sampling_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_sampling.csv`](../results/rtx3060ti/gpu_sampling.csv)
+- **Figura:** [`gpu_sampling.png`](../results/rtx3060ti/gpu_sampling.png)
+
+### Pregunta
+
+Los logits quedan en la GPU. ¿Conviene bajarlos y elegir el token en la CPU, o elegirlo en la GPU y
+bajar solo el token? ¿Cuánto cuestan la temperatura, top-k y top-p? ¿Hace falta ordenar todo el
+vocabulario?
+
+### Qué esperaba
+
+Escrito antes de medir. En la CPU hay dos formas: ordenar los 1 024 tokens (`cpu_sorted`) o sacar los
+más probables de un montículo hasta juntar los que hacen falta (`cpu_heap`). En la GPU, un bloque por
+fila que ordena en la memoria compartida con una red bitónica: 55 pasadas con una barrera cada una.
+
+- **Con una fila, en la CPU:** la exponencial de 1 024 logits son unos 5 µs y ordenar entre 30 y 60; el
+  montículo, entre 8 y 15 con top-p y top-k, porque el modelo concentra la probabilidad en pocos
+  tokens. Solo el más probable, menos de 1 µs.
+- **El kernel de GPU:** entre 10 y 20 µs con una fila y casi lo mismo con 64, que son 64 bloques para
+  38 multiprocesadores: entre 12 y 35.
+- **El camino entero con una fila:** bajar 4 KB de logits y bajar un token cuestan lo mismo, unos 30 µs.
+  La CPU gana con el más probable y empata o gana con top-p.
+- **Con 64 filas:** la CPU con montículo necesita 64 veces más, entre 0,5 y 1 ms, y la GPU unos 90 µs
+  contando las copias: entre 5 y 12 veces más rápida. El cruce, entre 4 y 16 filas.
+
+### Cómo se midió
+
+Con los logits del modelo entrenado sobre un texto que escribe él mismo, una fila por posición. Los
+logits están en la GPU, como los deja el motor. Se comparan dos caminos enteros: bajar los logits y
+elegir en la CPU con el montículo (`cpu_heap_e2e`), o subir los parámetros, elegir en la GPU y bajar los
+tokens (`gpu_e2e`). Mediana de 20 corridas, dos corridas completas, se versiona la segunda. En la misma
+corrida se comprueba que las tres formas eligen los mismos tokens.
+
+### Resultado
+
+La CPU y la GPU usan el mismo número al azar, que sale de la semilla y de la posición sin guardar
+estado. En `gpu_sampling_test` eligieron el mismo token en 4 206 de 4 206 filas, con todos los modos.
+
+| Modo | Filas | CPU, ordenando | CPU, montículo | Bajar logits y montículo | Kernel de GPU | GPU con sus copias |
+|---|---:|---:|---:|---:|---:|---:|
+| El más probable | 1 | 0,586 µs | 0,585 µs | 26,8 µs | 7,49 µs | 62,5 µs |
+| El más probable | 4 | 2,38 µs | 2,39 µs | 31,5 µs | 7,53 µs | 62,1 µs |
+| El más probable | 16 | 9,58 µs | 9,53 µs | 52,9 µs | 7,58 µs | 62,5 µs |
+| El más probable | 64 | 38,3 µs | 38,1 µs | 128 µs | 7,45 µs | 62,5 µs |
+| Temperatura | 1 | 27,2 µs | 77,9 µs | 111 µs | 61,6 µs | 127 µs |
+| Temperatura | 4 | 192 µs | 344 µs | 374 µs | 61,6 µs | 127 µs |
+| Temperatura | 16 | 789 µs | 1,36 ms | 1,45 ms | 61,9 µs | 126 µs |
+| Temperatura | 64 | 3,17 ms | 5,44 ms | 5,55 ms | 66,5 µs | 129 µs |
+| top-k = 40 | 1 | 20,3 µs | 7,14 µs | 36,3 µs | 34,4 µs | 101 µs |
+| top-k = 40 | 4 | 167 µs | 39,1 µs | 65,1 µs | 34,4 µs | 97,6 µs |
+| top-k = 40 | 16 | 698 µs | 225 µs | 263 µs | 35,5 µs | 97,2 µs |
+| top-k = 40 | 64 | 2,80 ms | 911 µs | 997 µs | 38,6 µs | 101 µs |
+| top-p = 0,9 | 1 | 24,7 µs | 13,9 µs | 42,4 µs | 33,5 µs | 96,1 µs |
+| top-p = 0,9 | 4 | 192 µs | 83,7 µs | 100 µs | 34,4 µs | 101 µs |
+| top-p = 0,9 | 16 | 758 µs | 330 µs | 366 µs | 35,2 µs | 100 µs |
+| top-p = 0,9 | 64 | 3,04 ms | 1,47 ms | 1,48 ms | 37,9 µs | 101 µs |
+
+![Tiempo de elegir el próximo token con top-p, en la CPU y en la GPU, según las filas](../results/rtx3060ti/gpu_sampling.png)
+
+### Lo que salió mal
+
+- **La PC comete errores al azar.** Una prueba que falla una vez y pasa las 19 siguientes, el compilador
+  que se cae una vez, y 3 de 336 figuras con 4 u 8 píxeles cambiados. Los píxeles muestran un patrón:
+  siempre el mismo byte de cada 8, en 8 palabras seguidas, que son una línea de cache. Dibujar lo mismo 400
+  veces en un proceso da 400 veces lo mismo y ThreadSanitizer no ve carreras. Todo apunta a un chip de la
+  memoria, aunque falta confirmarlo con una prueba de memoria. Desde ahora los scripts de verificación
+  repiten lo que falla y lo informan, y solo cuenta como error del código lo que se repite.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| CPU, una fila con top-p | ordenar, de 30 a 60 µs; montículo, de 8 a 15 | 24,7 y 13,9 µs |
+| Kernel de GPU, de 1 a 64 filas | de 10 a 20 y de 12 a 35 µs | con top-p, de 33 a 38 µs; solo el más probable, 7,5 |
+| Camino entero, una fila | la CPU empata o gana | gana la CPU: 42 µs contra 96 con top-p |
+| Camino entero, 64 filas con top-p | la GPU, de 5 a 12 veces | 14,7 veces: 101 µs contra 1,48 ms |
+| Cruce | entre 4 y 16 filas | justo en 4 con top-p; entre 4 y 16 con top-k |
+
+- **Con una petición conviene la CPU; con un lote, la GPU.** El kernel tarda casi lo mismo con 1 fila que
+  con 64, y lo que cuesta son las copias: unos 30 µs cada una. Cuando el paso de decode ya sube sus
+  datos en una sola copia, la de los parámetros no se paga aparte.
+- **No hace falta ordenar todo, salvo sin recortes.** Con top-k y top-p el montículo saca solo los que se
+  usan y es entre 1,8 y 4,3 veces más rápido. Con temperatura sola hay que recorrer casi todo el
+  vocabulario y ordenar de una vez gana.
+- **Una fila repetida engaña a la medición en CPU.** Con una sola fila ordenar tarda 25 µs y con 64, 48 por
+  fila. Mi explicación, sin comprobar, es que el procesador aprende los saltos de una entrada que se
+  repite. El número que vale para el servidor es el de varias filas.
+- **En la GPU lo más lento es la parte en serie.** Con temperatura sola, un hilo recorre los 1 024 tokens
+  ya ordenados y el kernel pasa de 34 a 62 µs.
+
+### Siguiente
+
+- El paso de decode de varias secuencias, con el sampling dentro de la GPU.

@@ -288,3 +288,11 @@ for csv in results/*/gpu_decode_opt.csv; do
     --title "Tiempo de generar un token en la GPU, agregando una optimización por vez" \
     --xlabel "tokens que ya hay en el contexto"
 done
+
+for csv in results/*/gpu_sampling.csv; do
+  [ -e "$csv" ] || continue
+  series="cpu_sorted mode=top_p,cpu_heap mode=top_p,cpu_heap_e2e mode=top_p"
+  plot "$csv" --x rows --series "$series,gpu mode=top_p,gpu_e2e mode=top_p" \
+    --title "Tiempo de elegir el próximo token con top-p = 0,9 en la CPU y en la GPU, según las filas" \
+    --xlabel "filas de logits"
+done
