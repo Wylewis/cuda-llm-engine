@@ -121,8 +121,6 @@ mark_gpu_sources(
   bench/gpu_batch_bench.cu
   bench/server_bench.cu)
 
-add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
-configure_engine_target(tokenizer)
 
 add_library(engine STATIC
   src/engine/weights.cpp
@@ -133,6 +131,13 @@ add_library(engine STATIC
   src/engine/sequence.cpp
   src/engine/thread_pool.cpp)
 configure_engine_target(engine)
+
+add_library(tokenizer STATIC
+  src/tokenizer/bpe.cpp
+  src/tokenizer/bpe_threads.cpp)
+configure_engine_target(tokenizer)
+# Solo por su pool de hilos.
+target_link_libraries(tokenizer PUBLIC engine)
 
 # El motor de GPU y sus kernels. Sin USE_CUDA son los mismos .cu sobre la
 # emulacion, y se construyen y se prueban igual.
@@ -165,8 +170,12 @@ foreach(name
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
-add_engine_test(bpe_test tests/bpe_test.cpp)
-target_link_libraries(bpe_test PRIVATE tokenizer)
+foreach(name
+    bpe_test
+    bpe_threads_test)
+  add_engine_test(${name} tests/${name}.cpp)
+  target_link_libraries(${name} PRIVATE tokenizer)
+endforeach()
 foreach(name
     weights_test
     thread_pool_test
@@ -225,6 +234,8 @@ add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
+add_engine_bench(bpe_threads_bench bench/bpe_threads_bench.cpp)
+target_link_libraries(bpe_threads_bench PRIVATE tokenizer)
 foreach(name
     prefill_bench
     decode_bench

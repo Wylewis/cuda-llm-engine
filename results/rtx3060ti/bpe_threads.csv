@@ -1,0 +1,15 @@
+benchmark,variant,params,runs,iterations,min_us,q1_us,median_us,q3_us,max_us,backend,device,cuda,driver,cpu,threads,compiler,build
+bpe_threads,train_cpu_seq,merges=768 threads=1,5,1,23837855.3770,23893631.6590,23934948.0400,23950947.6100,23955602.0150,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_seq,merges=768 threads=1,5,1,4341803.8110,4352402.3740,4355046.9140,4356128.6400,4366765.8360,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=768 threads=1,5,1,23532230.6800,23565229.6650,23588438.4530,23604545.4600,23639000.5700,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_mt,merges=768 threads=1,5,1,5173032.6340,5215464.4800,5218512.0190,5223420.3940,5230681.4680,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=768 threads=2,5,1,12262570.5070,12275873.7610,12283502.6080,12299513.3340,12310921.3620,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_mt,merges=768 threads=2,5,1,2691019.4290,2703177.8890,2737910.7660,2766863.9930,2882086.7400,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=768 threads=4,5,1,6742683.6610,6764939.4390,6788404.8580,6794105.7260,6807681.3620,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_mt,merges=768 threads=4,5,1,1657239.5990,1675844.5450,1717937.3120,1798080.9190,1816208.4510,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=768 threads=8,5,1,4690706.5040,4691925.6650,4764663.7990,4789724.6910,4871077.0660,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_mt,merges=768 threads=8,5,1,934552.8960,940888.7360,959839.5520,987846.1540,1000077.9090,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=256 threads=16,5,1,1039611.5100,1046471.3960,1055177.4630,1056156.1150,1057449.2710,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=512 threads=16,5,1,2407131.5950,2426377.7870,2432032.8900,2438799.3630,2441441.1060,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,train_cpu_mt,merges=768 threads=16,5,1,4841631.6160,4843145.4490,4869285.6970,4870070.0700,4918070.8170,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release
+bpe_threads,encode_cpu_mt,merges=768 threads=16,5,1,591527.1700,591572.3000,592269.2400,593900.8330,607133.6770,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,g++ 10.5.0,Release

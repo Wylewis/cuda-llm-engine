@@ -3995,3 +3995,106 @@ El mismo servidor con el motor de CPU en un hilo:
 
 - Hacer juntos los prefill de las peticiones que entran en la misma vuelta.
 - Comparar con el lazo de generación de PyTorch, que es lo que pide el renglón S7 del enunciado.
+
+## 20. El tokenizador con varios hilos
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `bpe_threads_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`bpe_threads.csv`](../results/rtx3060ti/bpe_threads.csv)
+- **Figura:** [`bpe_threads.png`](../results/rtx3060ti/bpe_threads.png)
+
+### Pregunta
+
+Aprender 768 merges del corpus tarda 20 segundos en un hilo, y tres cuartos se van en contar pares.
+¿Cuánto se gana con los 16 hilos de la CPU? ¿Y al codificar el corpus entero?
+
+### Qué esperaba
+
+Escrito antes de medir. Para aprender, el texto se corta en tantos pedazos como hilos y cada uno conserva el
+suyo hasta el final: los pedazos se acortan en su lugar y nunca se juntan, así que no hace falta copiar el
+texto en cada merge. Cada hilo cuenta en su propia tabla y después cada uno suma un grupo de filas de todas
+las tablas y busca ahí el par más frecuente. Para codificar, el texto se corta entre cuentos, que no
+comparten ningún par, y cada bloque se codifica por su cuenta.
+
+- **Aprender 768 merges con 8 hilos:** entre 3,5 y 5 s, de 4 a 6 veces más rápido. Contar es leer y sumar en una
+  tabla, y con 8 hilos las tablas ya no entran juntas en la caché L3.
+- **Con 16:** entre 3 y 4,5 s. Dos hilos por núcleo ayudan poco.
+- **La versión con hilos, pero con uno solo:** entre 0 y 10 % más rápida que la de siempre, porque su tabla
+  tiene el tamaño del vocabulario de ese momento y no el del final.
+- **Elegir el par** es lo único que crece con los hilos, porque hay más tablas que sumar: de 0,6 s en total a
+  entre 0,3 y 0,8, pero de un total mucho menor.
+- **Codificar el corpus con 16 hilos:** de 4 MB/s a entre 30 y 45.
+- **Codificar por bloques en un hilo:** entre 0 y 30 % más rápido que el texto entero, porque un bloque entra en la
+  caché y las 768 pasadas no vuelven a la memoria.
+
+### Cómo se midió
+
+Sobre el corpus entero, con 1, 2, 4, 8 y 16 hilos en un procesador de 8 núcleos. Mediana de 5 corridas tras 1 de
+calentamiento, porque cada una tarda hasta 24 segundos; dos corridas completas, se versiona la segunda. En la misma corrida se
+comprueba que los merges y los tokens son los mismos que con un hilo. El reparto por pasos sale de una corrida aparte.
+
+### Resultado
+
+| Hilos | Aprender 768 merges | Contra un hilo | Codificar el corpus | Contra un hilo |
+|---:|---:|---:|---:|---:|
+| 1, sin repartir | 23,9 s | 1 | 5,08 MB/s | 1 |
+| 1 | 23,6 s | 1,01 | 4,24 MB/s | 0,83 |
+| 2 | 12,3 s | 1,95 | 8,07 MB/s | 1,59 |
+| 4 | 6,79 s | 3,53 | 12,9 MB/s | 2,54 |
+| 8 | 4,76 s | 5,02 | 23,0 MB/s | 4,54 |
+| 16 | 4,87 s | 4,92 | 37,3 MB/s | 7,35 |
+
+En qué se va el tiempo de aprender:
+
+| Hilos | Contar | Elegir | Reemplazar |
+|---:|---:|---:|---:|
+| 1 | 19,1 s | 0,248 s | 4,19 s |
+| 2 | 9,86 s | 0,199 s | 2,20 s |
+| 4 | 5,31 s | 0,227 s | 1,30 s |
+| 8 | 3,05 s | 0,533 s | 1,07 s |
+| 16 | 2,93 s | 1,08 s | 0,826 s |
+
+![Tiempo de aprender 768 merges y de codificar el corpus, según los hilos](../results/rtx3060ti/bpe_threads.png)
+
+Los merges y los tokens son byte a byte los del modelo entrenado, con cualquier cantidad de hilos.
+
+### Lo que salió mal
+
+- **Codificar por bloques en un hilo es más lento, no más rápido.** Esperaba ganar porque un bloque entra en la caché, y fue un
+  20 % más lento. Una prueba aparte con varios tamaños, en MB/s:
+
+| Hilos | 4 KB | 16 KB | 64 KB | 256 KB | 1 MB | Uno por hilo |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 4,60 | 4,17 | 3,80 | 3,91 | 4,59 | 5,14 |
+| 8 | 23,8 | 23,1 | 22,2 | 19,9 | 20,1 | 24,6 |
+| 16 | 39,0 | 38,8 | 36,5 | 32,1 | 21,8 | 32,5 |
+
+  Con un hilo conviene el texto entero; con 16, los bloques chicos. Tiene sentido: las 768 pasadas leen 13,9 GB en total, que en un
+  hilo son 3,2 GB/s de los 17 que puede leer (entrada 10). La memoria no era lo que frenaba. Al ritmo de 16 hilos serían cerca de
+  23 de los 27 que da la memoria entre todos, y ahí sí conviene no salir de la caché. Se dejó en 16 KB, que es casi lo mejor cuando
+  se usan todos.
+- **El entrenamiento de un hilo midió 23,9 s, y en la entrada 2 había medido 20,5.** Desde entonces cambiaron las opciones del
+  compilador (entrada 9). No busqué cuál es la causa: aquí todo se compara con el número de la misma corrida.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Aprender 768 merges con 8 hilos | de 3,5 a 5 s, de 4 a 6 veces | 4,76 s, 5,0 veces |
+| Con 16 | de 3 a 4,5 s | 4,87 s: igual o peor que con 8 |
+| La versión con hilos usando uno solo | de 0 a 10 % más rápida | 1 % |
+| Elegir el par, en total | de 0,3 a 0,8 s | 0,53 s con 8 hilos y 1,1 con 16 |
+| Codificar el corpus con 16 hilos | de 30 a 45 MB/s | 37,3 |
+| Codificar por bloques en un hilo | de 0 a 30 % más rápido | 20 % más lento |
+
+- **Aprender deja de mejorar en 8 hilos, que son los núcleos que hay.** Reemplazar todavía gana un poco con 16, pero contar no. Lo atribuyo
+  a las tablas: cada hilo cuenta en la suya, que llega a 4 MB, y 16 suman 64 MB cuando la caché L3 tiene 32. Sumarlas para elegir tarda el
+  doble que con 8. Con 256 merges, donde las 16 juntas no pasan de 16 MB, aprender tarda 1,06 s.
+- **Reemplazar sí escala**, porque cada hilo acorta su propio pedazo y no se junta nada entre merge y merge: de 4,19 a 0,83 s.
+- **Codificar escala mejor que aprender**, 7,4 veces con 16 hilos. Los cuentos son independientes: los hilos no se esperan hasta el final.
+- **El problema es volver a contar todo en cada merge.** Un merge cambia pocos pares, y casi todo lo que se cuenta ya se sabía.
+
+### Siguiente
+
+- El tokenizador en la GPU, también con una forma que corrija la tabla en lugar de volver a contar.
