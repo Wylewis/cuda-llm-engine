@@ -239,3 +239,25 @@ for csv in results/*/gpu_decode.csv; do
     --title "Tiempo de generar un token según el contexto: en un hilo de CPU y en la GPU, con y sin KV cache" \
     --xlabel "tokens que ya hay en el contexto"
 done
+
+for csv in results/*/gpu_linear.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  for shape in fc1 big; do
+    case "$shape" in
+      fc1) title="Tiempo en la GPU de la capa lineal de 256 a 1024, en su primera versión y con cada paso de optimización" ;;
+      big) title="Tiempo en la GPU de la capa lineal de 1024 a 4096, en su primera versión y con cada paso de optimización" ;;
+    esac
+    plot "$csv" --x rows --out "$dir/gpu_linear_$shape.png" \
+      --series "naive shape=$shape,warp shape=$shape,tiled shape=$shape,registers shape=$shape" \
+      --title "$title" --xlabel "filas, una por posición de la secuencia"
+  done
+done
+
+for csv in results/*/gpu_prefill_linear.csv; do
+  [ -e "$csv" ] || continue
+  threads=$(grep ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/' | sort -n | tail -n 1)
+  plot "$csv" --x tokens --series "cpu_mt threads=$threads,gpu_naive,gpu_opt" \
+    --title "Tiempo hasta el primer token con la capa lineal de GPU en su primera versión y optimizada" \
+    --xlabel "tokens del prompt"
+done

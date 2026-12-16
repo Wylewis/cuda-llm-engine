@@ -1,7 +1,8 @@
-// El motor de GPU contra el de CPU, con modelos minimos de pesos al azar. En la
-// emulacion los dos hacen las mismas operaciones en el mismo orden y los logits
-// tienen que ser los mismos bit a bit. En la GPU se admite la misma diferencia
-// que contra PyTorch (tests/reference.h).
+// El motor de GPU contra el de CPU, con modelos minimos de pesos al azar. Con
+// los kernels de la primera version, en la emulacion, los dos hacen las mismas
+// operaciones en el mismo orden y los logits tienen que ser los mismos bit a
+// bit. En la GPU, y con los kernels optimizados, que suman en otro orden, se
+// admite la misma diferencia que contra PyTorch (tests/reference.h).
 
 #include <algorithm>
 #include <cmath>
@@ -25,6 +26,7 @@ namespace {
 using engine::Config;
 using engine::CpuEngine;
 using engine::GpuEngine;
+using engine::GpuKernels;
 using engine::Token;
 using engine::Weights;
 
@@ -52,7 +54,11 @@ std::vector<Token> sample_tokens(int count, int vocab_size, std::uint32_t seed) 
   return tokens;
 }
 
-bool same_logits(const std::vector<float>& actual, const std::vector<float>& expected) {
+// Con `exact` tiene que dar los mismos bits; si no, vale la tolerancia.
+bool same_logits(const std::vector<float>& actual, const std::vector<float>& expected, bool exact) {
+  if (exact && actual != expected) {
+    return false;
+  }
   if (actual.size() != expected.size()) {
     return false;
   }
@@ -69,8 +75,7 @@ bool same_logits(const std::vector<float>& actual, const std::vector<float>& exp
     largest = std::max(largest, std::fabs(static_cast<double>(expected[i])));
   }
   worst_relative = std::max(worst_relative, error / largest);
-  return BY_BACKEND(error <= static_cast<double>(test::RELATIVE_TOLERANCE) * largest,
-                    actual == expected);
+  return error <= static_cast<double>(test::RELATIVE_TOLERANCE) * largest;
 }
 
 template <class Exception, class Action>
@@ -83,7 +88,8 @@ bool throws(Action&& action) {
   return false;
 }
 
-void test_matches_cpu() {
+void test_matches_cpu(GpuKernels kernels) {
+  const bool same_bits = kernels.same_bits();
   const Config configs[] = {
       small_config(),
       small_config(5),     // ventana mas corta que la secuencia
@@ -94,7 +100,7 @@ void test_matches_cpu() {
   for (const Config& config : configs) {
     const Weights weights = engine::random_weights(config, ++seed);
     const CpuEngine cpu(weights);
-    GpuEngine gpu(weights);
+    GpuEngine gpu(weights, kernels);
     EXPECT_TRUE(gpu.config() == config);
     const std::vector<Token> tokens = sample_tokens(config.context, config.vocab_size, ++seed);
     // De mayor a menor: lo que dejo una secuencia larga en la memoria de
@@ -102,30 +108,36 @@ void test_matches_cpu() {
     engine::GpuCache reused = gpu.new_cache();
     for (const int count : {config.context, 7, 3, 1}) {
       const std::vector<float> full = gpu.forward(tokens.data(), count);
-      EXPECT_TRUE(same_logits(full, cpu.forward(tokens.data(), count)));
-      // Los mismos kernels sobre los mismos datos: la ultima fila es identica
-      // tambien en la GPU.
+      EXPECT_TRUE(
+          same_logits(full, cpu.forward(tokens.data(), count), BY_BACKEND(false, same_bits)));
+      // Con los kernels de la primera version las cuentas de una fila no
+      // dependen de cuantas haya: la ultima es identica tambien en la GPU.
       const std::vector<float> last(full.end() - config.vocab_size, full.end());
       engine::GpuCache cache = gpu.new_cache();
-      EXPECT_TRUE(gpu.prefill(tokens.data(), count, cache) == last);
+      EXPECT_TRUE(same_logits(gpu.prefill(tokens.data(), count, cache), last, same_bits));
       EXPECT_TRUE(cache.pos() == count);
       // Una secuencia que vuelve a empezar no ve nada de la anterior.
       reused.rewind(0);
-      EXPECT_TRUE(gpu.prefill(tokens.data(), count, reused) == last);
+      EXPECT_TRUE(same_logits(gpu.prefill(tokens.data(), count, reused), last, same_bits));
     }
   }
 }
 
 // El mismo resultado entrando los tokens de a uno, o en partes, que todos
-// juntos. Las cuentas de cada posicion son las mismas: en la emulacion y en la
-// GPU tiene que dar los mismos bits.
-void test_decode_matches_forward() {
+// juntos.
+void test_decode_matches_forward(GpuKernels kernels) {
+  const bool same_bits = kernels.same_bits();
   const Config configs[] = {
       small_config(), small_config(5), small_config(0, 1), small_config(3, 6)};
   std::uint32_t seed = 100;
   for (const Config& config : configs) {
+    // Los kernels optimizados sincronizan sus hilos muchas veces y la emulacion
+    // los hace muy lentos: ahi alcanza con un modelo.
+    if (BY_BACKEND(false, !same_bits) && seed > 100) {
+      break;
+    }
     const Weights weights = engine::random_weights(config, ++seed);
-    GpuEngine gpu(weights);
+    GpuEngine gpu(weights, kernels);
     const int count = config.context;
     const std::vector<Token> tokens = sample_tokens(count, config.vocab_size, ++seed);
     const std::vector<float> full = gpu.forward(tokens.data(), count);
@@ -133,18 +145,24 @@ void test_decode_matches_forward() {
       const auto begin = full.begin() + static_cast<std::ptrdiff_t>(p) * config.vocab_size;
       return std::vector<float>(begin, begin + config.vocab_size);
     };
-    for (const int prompt : {1, 2, 5, count - 1}) {
+    for (const int prompt : {5, 1, 2, count - 1}) {
+      if (BY_BACKEND(false, !same_bits) && prompt != 5) {
+        break;
+      }
       engine::GpuCache cache = gpu.new_cache();
-      EXPECT_TRUE(gpu.prefill(tokens.data(), prompt, cache) == row(prompt - 1));
+      EXPECT_TRUE(
+          same_logits(gpu.prefill(tokens.data(), prompt, cache), row(prompt - 1), same_bits));
       for (int p = prompt; p < count; ++p) {
-        EXPECT_TRUE(gpu.decode_step(tokens[static_cast<std::size_t>(p)], cache) == row(p));
+        EXPECT_TRUE(same_logits(
+            gpu.decode_step(tokens[static_cast<std::size_t>(p)], cache), row(p), same_bits));
       }
       EXPECT_TRUE(cache.pos() == count);
     }
     engine::GpuCache parts = gpu.new_cache();
     gpu.prefill(tokens.data(), 2, parts);
     gpu.prefill(tokens.data() + 2, 3, parts);
-    EXPECT_TRUE(gpu.prefill(tokens.data() + 5, count - 5, parts) == row(count - 1));
+    EXPECT_TRUE(
+        same_logits(gpu.prefill(tokens.data() + 5, count - 5, parts), row(count - 1), same_bits));
 
     // Dos secuencias que avanzan intercaladas no se mezclan.
     engine::GpuCache a = gpu.new_cache();
@@ -153,9 +171,11 @@ void test_decode_matches_forward() {
     const std::vector<float> other_full = gpu.forward(other.data(), 4);
     gpu.prefill(tokens.data(), 3, a);
     gpu.prefill(other.data(), 3, b);
-    EXPECT_TRUE(gpu.decode_step(tokens[3], a) == row(3));
-    EXPECT_TRUE(gpu.decode_step(other[3], b) ==
-                std::vector<float>(other_full.end() - config.vocab_size, other_full.end()));
+    EXPECT_TRUE(same_logits(gpu.decode_step(tokens[3], a), row(3), same_bits));
+    EXPECT_TRUE(
+        same_logits(gpu.decode_step(other[3], b),
+                    std::vector<float>(other_full.end() - config.vocab_size, other_full.end()),
+                    same_bits));
 
     // Generar, contra la CPU, hasta llenar el contexto.
     EXPECT_TRUE(gpu.generate_greedy(tokens.data(), 2, 100) ==
@@ -175,7 +195,7 @@ void test_weights_can_go_away() {
     expected = CpuEngine(weights).forward(tokens.data(), 5);
     gpu = std::make_unique<GpuEngine>(weights);
   }
-  EXPECT_TRUE(same_logits(gpu->forward(tokens.data(), 5), expected));
+  EXPECT_TRUE(same_logits(gpu->forward(tokens.data(), 5), expected, false));
 }
 
 void test_profile() {
@@ -252,8 +272,10 @@ void test_rejects_bad_sequences() {
 }
 
 int main() {
-  test_matches_cpu();
-  test_decode_matches_forward();
+  for (const GpuKernels kernels : {GpuKernels::naive(), GpuKernels{}}) {
+    test_matches_cpu(kernels);
+    test_decode_matches_forward(kernels);
+  }
   test_weights_can_go_away();
   test_profile();
   test_rejects_bad_sequences();

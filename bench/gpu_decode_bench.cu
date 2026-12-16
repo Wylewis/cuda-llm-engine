@@ -26,6 +26,7 @@ struct Row {
   int context;
   double cpu_us;
   double gpu_us;
+  double gpu_opt_us;
   double no_cache_us;
   double window_us;
   std::vector<std::pair<std::string, double>> ops;
@@ -75,7 +76,8 @@ int main(int argc, char** argv) {
   const engine::Weights windowed_weights = weights.with_window(window);
   const engine::CpuEngine reference(weights);
   const engine::CpuEngine fast(weights, engine::LinearKernel::Fast);
-  engine::GpuEngine gpu(weights);
+  engine::GpuEngine naive(weights, engine::GpuKernels::naive());
+  engine::GpuEngine optimized(weights);
   engine::GpuEngine windowed_gpu(windowed_weights);
 
   // El ultimo contexto deja lugar para un token mas, el que se genera.
@@ -118,69 +120,78 @@ int main(int argc, char** argv) {
     report.add("cpu_opt", params, cpu);
     row.cpu_us = cpu.median_us;
 
-    GpuDecodeStep step(gpu, tokens, context);
-    check("gpu_naive", step.first);
-    const bench::Stats cached = bench::measure_gpu(options, [&] {
-      step.run();
-    });
-    report.add("gpu_naive", params, cached);
-    row.gpu_us = cached.median_us;
+    for (const bool opt : {false, true}) {
+      engine::GpuEngine& gpu = opt ? optimized : naive;
+      const std::string variant = opt ? "gpu_opt" : "gpu_naive";
+      GpuDecodeStep step(gpu, tokens, context);
+      check(variant, step.first);
+      const bench::Stats cached = bench::measure_gpu(options, [&] {
+        step.run();
+      });
+      report.add(variant, params, cached);
+      (opt ? row.gpu_opt_us : row.gpu_us) = cached.median_us;
 
-    engine::GpuCache scratch = gpu.new_cache();
+      const bench::OpStats ops = bench::profile_ops(
+          options,
+          [&] {
+            step.run();
+          },
+          [&] {
+            return step.profile();
+          });
+      for (const auto& [op, stats] : ops) {
+        report.add(variant + "_op", "op=" + op + " " + params, stats);
+        if (opt) {
+          row.ops.emplace_back(op, stats.median_us);
+        }
+      }
+    }
+
+    engine::GpuCache scratch = optimized.new_cache();
     std::vector<float> recomputed;
     const bench::Stats uncached = bench::measure_gpu(options, [&] {
       scratch.rewind(0);
-      recomputed = gpu.prefill(tokens.data(), context + 1, scratch);
+      recomputed = optimized.prefill(tokens.data(), context + 1, scratch);
     });
-    check("gpu_naive_no_cache", recomputed);
-    report.add("gpu_naive_no_cache", params, uncached);
+    check("gpu_opt_no_cache", recomputed);
+    report.add("gpu_opt_no_cache", params, uncached);
     row.no_cache_us = uncached.median_us;
 
     GpuDecodeStep windowed_step(windowed_gpu, tokens, context);
     if (context < window) {
-      check("gpu_naive_window", windowed_step.first);
+      check("gpu_opt_window", windowed_step.first);
     }
     const bench::Stats windowed = bench::measure_gpu(options, [&] {
       windowed_step.run();
     });
-    report.add("gpu_naive_window" + std::to_string(window), params, windowed);
+    report.add("gpu_opt_window" + std::to_string(window), params, windowed);
     row.window_us = windowed.median_us;
-
-    const bench::OpStats ops = bench::profile_ops(
-        options,
-        [&] {
-          step.run();
-        },
-        [&] {
-          return step.profile();
-        });
-    for (const auto& [op, stats] : ops) {
-      report.add("gpu_naive_op", "op=" + op + " " + params, stats);
-      row.ops.emplace_back(op, stats.median_us);
-    }
     rows.push_back(row);
   }
 
-  std::printf("\nmedianas, en ms por token generado\n%10s %10s %10s %10s %12s %12s %14s\n",
+  std::printf("\nmedianas, en ms por token generado\n%10s %10s %10s %10s %10s %12s %12s %14s\n",
               "contexto",
               "cpu_opt",
               "gpu_naive",
-              "cpu/gpu",
+              "gpu_opt",
+              "cpu/opt",
               "sin cache",
               "sin/con",
               "con ventana");
   for (const Row& row : rows) {
-    std::printf("%10d %10.3f %10.3f %10.2f %12.3f %12.2f %14.3f\n",
+    std::printf("%10d %10.3f %10.3f %10.3f %10.2f %12.3f %12.2f %14.3f\n",
                 row.context,
                 row.cpu_us / 1e3,
                 row.gpu_us / 1e3,
-                row.cpu_us / row.gpu_us,
+                row.gpu_opt_us / 1e3,
+                row.cpu_us / row.gpu_opt_us,
                 row.no_cache_us / 1e3,
-                row.no_cache_us / row.gpu_us,
+                row.no_cache_us / row.gpu_opt_us,
                 row.window_us / 1e3);
   }
   std::printf(
-      "la ventana es de %d tokens\n\nen que se va el paso: microsegundos sumando las %d capas\n"
+      "la ventana es de %d tokens\n\nen que se va el paso de gpu_opt: microsegundos sumando las %d "
+      "capas\n"
       "%-18s",
       window,
       config.n_layers,

@@ -16,7 +16,8 @@ tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el 
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
 En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
-con prefill y decode, y da los mismos tokens que PyTorch; falta la optimización. Cada parte del proyecto entra por su propio pull request.
+con prefill y decode, y da los mismos tokens que PyTorch. La capa lineal, donde se iba el 77 %
+del prefill, ya está optimizada, y con ella la GPU le gana a la CPU también al generar. Cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -206,7 +207,9 @@ en la GPU.
 
 El motor de GPU ([`gpu_engine.h`](src/engine/gpu_engine.h)) une esos kernels: guarda los pesos y
 todos los resultados intermedios en la GPU, y por cada secuencia un KV cache; recibe los tokens
-de un prompt, o uno solo, y devuelve sus logits. `generate --gpu` lo usa. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que el de CPU:
+de un prompt, o uno solo, y devuelve sus logits. `generate --gpu` lo usa. Las versiones optimizadas
+están aparte, en [`gpu_opt_kernels.cu`](src/engine/gpu_opt_kernels.cu), con todos sus pasos; el
+motor las usa salvo que se le pida la primera versión, que es como se mide cuánto aportan. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que el de CPU:
 
 | Modelo | Mayor error en los logits | Relativo al mayor logit | Tokens iguales |
 |---|---:|---:|---|
@@ -235,6 +238,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `kernels_threads_bench` | Cuánto gana cada operación del motor al repartirse entre hilos, según las filas y la forma de repartir |
 | `engine_threads_bench` | Cuánto gana el motor entero con varios hilos, en el prefill y en el decode |
 | `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
+| `gpu_linear_bench` | Cuánto aporta cada paso de optimización de la capa lineal en la GPU, según las filas |
 | `gpu_attention_bench` | Cuánto tarda la atención en la GPU según el largo de la secuencia, completa y con ventana |
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
@@ -252,6 +256,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/kernels_threads_bench --csv results/<maquina>/kernels_threads.csv
 ./build/engine_threads_bench --csv results/<maquina>/engine_threads.csv
 ./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
+./build-cuda/gpu_linear_bench --csv results/<maquina>/gpu_linear.csv
 ./build-cuda/gpu_attention_bench --csv results/<maquina>/gpu_attention.csv
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
