@@ -426,6 +426,17 @@ más rápida en la GPU, lo mismo que se ahorra en productos.
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.
 
+## Reporte
+
+El reporte se arma con un comando, que necesita `pandoc` y `pip install typst`:
+
+```
+python3 report/build.py        deja el PDF en report/report.pdf
+```
+
+Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
+la bitácora entra completa como un capítulo. Es un borrador: faltan la T4 y los tiempos de PyTorch.
+
 ## Entorno de desarrollo
 
 En Windows con Docker Desktop y una GPU NVIDIA:

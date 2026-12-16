@@ -268,6 +268,7 @@ if(PYTHON3_EXECUTABLE)
       model_files_test
       plot_losses_test
       plot_test
+      report_test
       show_reference_test
       split_tokens_test
       third_party_test
