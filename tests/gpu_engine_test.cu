@@ -184,6 +184,86 @@ void test_decode_matches_forward(GpuKernels kernels) {
   }
 }
 
+// Varias secuencias de distinto largo en un mismo paso, que entran y salen,
+// dan lo mismo que cada una por su cuenta en la CPU.
+void test_batch() {
+  const Config configs[] = {small_config(3, 4), small_config(0, 1)};
+  std::uint32_t seed = 200;
+  for (const Config& config : configs) {
+    const Weights weights = engine::random_weights(config, ++seed);
+    const CpuEngine cpu(weights);
+    GpuEngine gpu(weights);
+    const engine::Sampling kinds[] = {{0.f, 0, 1.f}, {1.f, 0, 0.9f}, {0.8f, 5, 1.f}};
+
+    struct Sequence {
+      std::vector<Token> tokens;
+      engine::GpuCache cache;
+      engine::Sampling sampling;
+    };
+
+    std::vector<Sequence> sequences;
+    // Un cache que ya uso otra secuencia: no tiene que quedar nada de ella.
+    engine::GpuCache used = gpu.new_cache();
+    const std::vector<Token> other = sample_tokens(9, config.vocab_size, ++seed);
+    gpu.prefill(other.data(), 9, used);
+    used.rewind(0);
+    for (const int length : {1, 7, 4}) {
+      const bool reuse = sequences.empty();
+      sequences.push_back({sample_tokens(length, config.vocab_size, ++seed),
+                           reuse ? std::move(used) : gpu.new_cache(),
+                           kinds[sequences.size()]});
+      Sequence& sequence = sequences.back();
+      // Lo que falta procesar es siempre el ultimo token.
+      if (length > 1) {
+        gpu.prefill(sequence.tokens.data(), length - 1, sequence.cache);
+      }
+    }
+    for (int step = 0; step < 5; ++step) {
+      std::vector<engine::BatchEntry> entries;
+      for (Sequence& sequence : sequences) {
+        const float u = engine::uniform(9, sequence.tokens.size());
+        entries.push_back({&sequence.cache, sequence.tokens.back(), sequence.sampling, u});
+      }
+      std::vector<float> logits;
+      const std::vector<Token> next = gpu.decode_batch(entries, &logits);
+      EXPECT_TRUE(next.size() == sequences.size());
+      for (std::size_t i = 0; i < sequences.size(); ++i) {
+        Sequence& sequence = sequences[i];
+        const int count = static_cast<int>(sequence.tokens.size());
+        const std::vector<float> full = cpu.forward(sequence.tokens.data(), count);
+        const std::vector<float> expected(full.end() - config.vocab_size, full.end());
+        const auto begin = logits.begin() + static_cast<std::ptrdiff_t>(i) * config.vocab_size;
+        EXPECT_TRUE(same_logits({begin, begin + config.vocab_size}, expected, false));
+        EXPECT_TRUE(
+            next[i] ==
+            engine::sample(expected.data(), config.vocab_size, sequence.sampling, entries[i].u));
+        EXPECT_TRUE(sequence.cache.pos() == count);
+        sequence.tokens.push_back(next[i]);
+      }
+      if (step == 2) {
+        sequences.erase(sequences.begin() + 1);  // una termina y las otras siguen
+      }
+    }
+
+    // Elegir al final del prefill, y los errores.
+    engine::GpuCache cache = gpu.new_cache();
+    const std::vector<Token> prompt = sample_tokens(6, config.vocab_size, ++seed);
+    const std::vector<float> full = cpu.forward(prompt.data(), 6);
+    EXPECT_TRUE(
+        gpu.prefill_and_choose(prompt.data(), 6, cache, kinds[1], 0.4f) ==
+        engine::sample(full.data() + 5 * config.vocab_size, config.vocab_size, kinds[1], 0.4f));
+    EXPECT_TRUE(gpu.max_batch() == config.context);
+    EXPECT_TRUE(throws<std::invalid_argument>([&] {
+      gpu.decode_batch({});
+    }));
+    const engine::BatchEntry entry = {&cache, 1, kinds[0], 0.f};
+    EXPECT_TRUE(throws<std::invalid_argument>([&] {
+      gpu.decode_batch({entry, entry});
+    }));
+    EXPECT_TRUE(cache.pos() == 6);
+  }
+}
+
 // El motor se queda con una copia de los pesos.
 void test_weights_can_go_away() {
   const Config config = small_config();
@@ -307,6 +387,7 @@ int main() {
     test_matches_cpu(kernels);
     test_decode_matches_forward(kernels);
   }
+  test_batch();
   test_weights_can_go_away();
   test_profile();
   test_each_optimization();

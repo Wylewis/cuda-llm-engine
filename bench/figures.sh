@@ -296,3 +296,11 @@ for csv in results/*/gpu_sampling.csv; do
     --title "Tiempo de elegir el próximo token con top-p = 0,9 en la CPU y en la GPU, según las filas" \
     --xlabel "filas de logits"
 done
+
+for csv in results/*/gpu_batch.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x batch \
+    --series "gpu_one_by_one context=32,gpu_one_by_one context=255,gpu_batch context=32,gpu_batch context=255" \
+    --title "Tiempo de agregar un token a cada secuencia: todas en un mismo paso, o de a una" \
+    --xlabel "secuencias"
+done

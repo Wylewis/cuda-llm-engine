@@ -2,13 +2,18 @@
 
 #include <chrono>
 #include <cstddef>
+#include <set>
+#include <stdexcept>
+#include <string>
 #include <utility>
 
 #include "cuda_compat.h"
 #include "src/engine/cpu_kernels.h"
+#include "src/engine/gpu_batch_kernels.h"
 #include "src/engine/gpu_buffer.h"
 #include "src/engine/gpu_kernels.h"
 #include "src/engine/gpu_opt_kernels.h"
+#include "src/engine/gpu_sampling.h"
 
 namespace engine {
 
@@ -165,6 +170,19 @@ void GpuCache::rewind(int pos) {
   impl_->pos = pos;
 }
 
+std::size_t GpuCache::bytes(const Config& config) {
+  const std::size_t per_layer =
+      static_cast<std::size_t>(2 * config.context + config.conv_width - 1);
+  return per_layer * static_cast<std::size_t>(config.d_model) *
+         static_cast<std::size_t>(config.n_layers) * sizeof(float);
+}
+
+// Como elegir el proximo token al final de una pasada, y el que salio.
+struct Choice {
+  gpu::SampleRow with;
+  Token token;
+};
+
 struct GpuEngine::Impl {
   Config config;
   GpuKernels kernels;
@@ -192,6 +210,11 @@ struct GpuEngine::Impl {
   Buffer<float> hidden;
   Buffer<float> logits;
 
+  // Las entradas de un paso de varias secuencias y los tokens que elige.
+  Buffer<gpu::batch::Row> batch_rows;
+  Buffer<gpu::SampleRow> batch_sampling;
+  Buffer<Token> chosen;
+
   Impl(const Weights& weights, GpuKernels kernels)
       : config(weights.config()), kernels(kernels), scratch(config) {
     const std::size_t d = static_cast<std::size_t>(config.d_model);
@@ -217,12 +240,19 @@ struct GpuEngine::Impl {
     scores = Buffer<float>(gpu::attention_scores_size(config.context, 0, config.n_heads));
     hidden = Buffer<float>(4 * context * d);
     logits = Buffer<float>(context * vocab);
+    batch_rows = Buffer<gpu::batch::Row>(context);
+    batch_sampling = Buffer<gpu::SampleRow>(context);
+    chosen = Buffer<Token>(context);
   }
 
   // El calculo del modelo para `count` posiciones nuevas, paso por paso como
   // CpuEngine::run. Con `clock`, marca el final de cada operacion.
-  std::vector<float> run(
-      const Token* host_tokens, int count, GpuCache::Impl& cache, bool all_logits, OpClock* clock) {
+  std::vector<float> run(const Token* host_tokens,
+                         int count,
+                         GpuCache::Impl& cache,
+                         bool all_logits,
+                         OpClock* clock,
+                         Choice* choose = nullptr) {
     check_sequence(config, host_tokens, count, cache.pos);
     const auto done = [clock](const char* op) {
       if (clock != nullptr) {
@@ -414,10 +444,134 @@ struct GpuEngine::Impl {
            d,
            config.vocab_size,
            Finish::Write);
-    std::vector<float> result(static_cast<std::size_t>(rows) * config.vocab_size);
-    logits.download(result.data(), result.size());
-    done("download_logits");
+    std::vector<float> result;
+    if (choose == nullptr) {
+      result.resize(static_cast<std::size_t>(rows) * config.vocab_size);
+      logits.download(result.data(), result.size());
+      done("download_logits");
+      return result;
+    }
+    // Los logits se quedan en la GPU y baja solo el token elegido.
+    batch_sampling.upload(&choose->with, 1);
+    gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), 1, config.vocab_size);
+    done("sampling");
+    chosen.download(&choose->token, 1);
+    done("download_token");
     return result;
+  }
+
+  // El paso de decode de varias secuencias. Son los mismos calculos que `run`
+  // con una posicion nueva, con cada fila en el cache de su secuencia.
+  std::vector<Token> run_batch(const std::vector<BatchEntry>& entries,
+                               std::vector<float>* host_logits) {
+    using gpu::opt::Finish;
+    const int count = static_cast<int>(entries.size());
+    if (count == 0 || count > config.context) {
+      throw std::invalid_argument("un paso admite entre 1 y " + std::to_string(config.context) +
+                                  " secuencias");
+    }
+    std::vector<gpu::batch::Row> rows;
+    std::vector<gpu::SampleRow> sampling;
+    std::set<const GpuCache::Impl*> seen;
+    for (const BatchEntry& entry : entries) {
+      const GpuCache::Impl& cache = *entry.cache->impl_;
+      check_sequence(config, &entry.token, 1, cache.pos);
+      check_sampling(entry.sampling);
+      if (!seen.insert(&cache).second) {
+        throw std::invalid_argument("dos entradas del paso usan el mismo cache");
+      }
+      rows.push_back({cache.storage.data(), cache.pos, entry.token});
+      sampling.push_back({entry.sampling, entry.u});
+    }
+    const gpu::batch::CacheLayout layout = {scratch.kv_size, scratch.layer_size};
+    const int d = config.d_model;
+    batch_rows.upload(rows.data(), rows.size());
+    batch_sampling.upload(sampling.data(), sampling.size());
+    const gpu::batch::Row* device_rows = batch_rows.data();
+    gpu::batch::embed(device_rows, tok_emb.data(), pos_emb.data(), x.data(), count, d);
+    for (int index = 0; index < config.n_layers; ++index) {
+      const DeviceLayer& layer = layers[static_cast<std::size_t>(index)];
+      gpu::opt::layer_norm(
+          x.data(), layer.ln1_weight.data(), layer.ln1_bias.data(), normed.data(), count, d);
+      gpu::batch::causal_conv_add(device_rows,
+                                  layout,
+                                  index,
+                                  normed.data(),
+                                  layer.conv_weight.data(),
+                                  layer.conv_bias.data(),
+                                  x.data(),
+                                  count,
+                                  d,
+                                  config.conv_width);
+      gpu::opt::layer_norm(
+          x.data(), layer.ln2_weight.data(), layer.ln2_bias.data(), normed.data(), count, d);
+      gpu::opt::linear(normed.data(),
+                       layer.qkv_weight.data(),
+                       layer.qkv_bias.data(),
+                       qkv.data(),
+                       count,
+                       d,
+                       3 * d);
+      gpu::batch::store_keys_values(device_rows,
+                                    layout,
+                                    index,
+                                    qkv.data(),
+                                    count,
+                                    config.n_heads,
+                                    config.head_dim(),
+                                    config.context);
+      gpu::batch::attention(device_rows,
+                            layout,
+                            index,
+                            qkv.data(),
+                            3 * d,
+                            mixed.data(),
+                            count,
+                            config.n_heads,
+                            config.head_dim(),
+                            config.context,
+                            config.window);
+      gpu::opt::linear(mixed.data(),
+                       layer.proj_weight.data(),
+                       layer.proj_bias.data(),
+                       x.data(),
+                       count,
+                       d,
+                       d,
+                       Finish::Add);
+      gpu::opt::layer_norm(
+          x.data(), layer.ln3_weight.data(), layer.ln3_bias.data(), normed.data(), count, d);
+      gpu::opt::linear(normed.data(),
+                       layer.fc1_weight.data(),
+                       layer.fc1_bias.data(),
+                       hidden.data(),
+                       count,
+                       d,
+                       4 * d,
+                       Finish::Gelu);
+      gpu::opt::linear(hidden.data(),
+                       layer.fc2_weight.data(),
+                       layer.fc2_bias.data(),
+                       x.data(),
+                       count,
+                       4 * d,
+                       d,
+                       Finish::Add);
+    }
+    gpu::opt::layer_norm(x.data(), ln_f_weight.data(), ln_f_bias.data(), normed.data(), count, d);
+    gpu::opt::linear(
+        normed.data(), tok_emb.data(), nullptr, logits.data(), count, d, config.vocab_size);
+    gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), count, config.vocab_size);
+    std::vector<Token> next(entries.size());
+    chosen.download(next.data(), next.size());
+    if (host_logits != nullptr) {
+      host_logits->resize(entries.size() * static_cast<std::size_t>(config.vocab_size));
+      logits.download(host_logits->data(), host_logits->size());
+    }
+    for (const BatchEntry& entry : entries) {
+      ++entry.cache->impl_->pos;
+    }
+    return next;
   }
 };
 
@@ -446,6 +600,23 @@ std::vector<float> GpuEngine::prefill(const Token* tokens, int count, GpuCache& 
 
 std::vector<float> GpuEngine::decode_step(Token token, GpuCache& cache) {
   return impl_->run(&token, 1, *cache.impl_, false, nullptr);
+}
+
+Token GpuEngine::prefill_and_choose(
+    const Token* tokens, int count, GpuCache& cache, const Sampling& sampling, float u) {
+  check_sampling(sampling);
+  Choice choice = {{sampling, u}, 0};
+  impl_->run(tokens, count, *cache.impl_, false, nullptr, &choice);
+  return choice.token;
+}
+
+std::vector<Token> GpuEngine::decode_batch(const std::vector<BatchEntry>& entries,
+                                           std::vector<float>* logits) {
+  return impl_->run_batch(entries, logits);
+}
+
+int GpuEngine::max_batch() const {
+  return impl_->config.context;
 }
 
 std::vector<Token> GpuEngine::generate_greedy(const Token* tokens, int count, int max_new) {

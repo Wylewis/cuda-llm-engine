@@ -103,6 +103,7 @@ mark_gpu_sources(
   src/engine/gpu_kernels.cu
   src/engine/gpu_opt_kernels.cu
   src/engine/gpu_sampling.cu
+  src/engine/gpu_batch_kernels.cu
   tests/toolchain_test.cu
   tests/gpu_buffer_test.cu
   tests/gpu_kernels_test.cu
@@ -116,7 +117,8 @@ mark_gpu_sources(
   bench/gpu_attention_bench.cu
   bench/gpu_sampling_bench.cu
   bench/gpu_prefill_bench.cu
-  bench/gpu_decode_bench.cu)
+  bench/gpu_decode_bench.cu
+  bench/gpu_batch_bench.cu)
 
 add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
 configure_engine_target(tokenizer)
@@ -137,6 +139,7 @@ add_library(engine_gpu STATIC
   src/engine/gpu_kernels.cu
   src/engine/gpu_opt_kernels.cu
   src/engine/gpu_sampling.cu
+  src/engine/gpu_batch_kernels.cu
   src/engine/gpu_engine.cu)
 configure_engine_target(engine_gpu)
 target_link_libraries(engine_gpu PUBLIC engine)
@@ -186,7 +189,8 @@ foreach(name
     gpu_attention_bench
     gpu_sampling_bench
     gpu_prefill_bench
-    gpu_decode_bench)
+    gpu_decode_bench
+    gpu_batch_bench)
   add_engine_bench(${name} bench/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()

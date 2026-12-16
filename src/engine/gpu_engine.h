@@ -6,9 +6,11 @@
 //
 // Esta cabecera no usa CUDA: la puede incluir cualquier .cpp.
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
+#include "src/engine/sampling.h"
 #include "src/engine/sequence.h"
 #include "src/engine/weights.h"
 
@@ -37,6 +39,9 @@ class GpuCache {
   // son los de entonces, pero el historial de la convolucion no: sirve para
   // medir varias veces el mismo paso, no para generar.
   void rewind(int pos);
+
+  // Cuantos bytes ocupa el de una secuencia.
+  static std::size_t bytes(const Config& config);
 
  private:
   friend class GpuEngine;
@@ -70,6 +75,14 @@ struct GpuKernels {
   }
 };
 
+// Una secuencia dentro de un paso de decode de varias.
+struct BatchEntry {
+  GpuCache* cache;
+  Token token;  // el ultimo que se eligio, que todavia no entro
+  Sampling sampling;
+  float u;  // el numero al azar con que se elige el proximo
+};
+
 // Usa siempre la misma memoria de trabajo, asi que solo lo puede llamar un
 // hilo a la vez: el dueno de la GPU.
 class GpuEngine {
@@ -98,6 +111,23 @@ class GpuEngine {
 
   // Agrega un token a la secuencia y devuelve los logits de su posicion.
   std::vector<float> decode_step(Token token, GpuCache& cache);
+
+  // Como `prefill`, pero elige el proximo token en la GPU y devuelve solo eso.
+  Token prefill_and_choose(
+      const Token* tokens, int count, GpuCache& cache, const Sampling& sampling, float u);
+
+  // Un paso de decode para varias secuencias a la vez, cada una en su posicion:
+  // agrega a cada una su token y devuelve el proximo que elige. Da lo mismo que
+  // hacerlas de a una, salvo redondeo. Usa siempre los kernels optimizados.
+  // Lanza std::invalid_argument si no hay ninguna, si son mas que max_batch() o
+  // si dos usan el mismo cache, y lo que check_sequence si un token no es
+  // valido o una secuencia esta llena. Con `logits` deja ahi los de cada una,
+  // [entradas x vocab_size].
+  std::vector<Token> decode_batch(const std::vector<BatchEntry>& entries,
+                                  std::vector<float>* logits = nullptr);
+
+  // Cuantas secuencias entran en un paso.
+  int max_batch() const;
 
   // Continua el prompt eligiendo cada vez el token mas probable.
   std::vector<Token> generate_greedy(const Token* tokens, int count, int max_new);

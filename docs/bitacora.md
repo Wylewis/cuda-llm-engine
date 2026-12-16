@@ -3687,3 +3687,93 @@ estado. En `gpu_sampling_test` eligieron el mismo token en 4 206 de 4 206 filas,
 ### Siguiente
 
 - El paso de decode de varias secuencias, con el sampling dentro de la GPU.
+
+## 17. Varias secuencias en un mismo paso de decode
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `gpu_batch_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_batch.csv`](../results/rtx3060ti/gpu_batch.csv)
+- **Figura:** [`gpu_batch.png`](../results/rtx3060ti/gpu_batch.png)
+
+### Pregunta
+
+Un paso de una sola secuencia es casi todo lanzar kernels. ¿Cuánto rinde hacer el paso de muchas a la
+vez? ¿Cuántos tokens por segundo salen y cuánta memoria ocupan sus caches?
+
+### Qué esperaba
+
+Escrito antes de medir en la GPU. Las secuencias van en posiciones distintas y cada una tiene su KV
+cache en otro lugar de la memoria. Las operaciones que miran el cache tienen un kernel nuevo, que
+recibe por fila el puntero y la posición; las demás no distinguen de dónde viene cada fila. La
+convolución y el historial se hacen en el mismo kernel, y el token se elige en la GPU. Son 64
+lanzamientos por paso, con una secuencia o con 128.
+
+- **Un paso con una secuencia:** entre 0,55 y 0,7 ms, como hasta ahora.
+- **Con 16:** entre 0,65 y 0,9 ms. Las capas lineales con 16 filas tardan 16 µs en vez de 7,5.
+- **Con 64:** entre 1,2 y 1,7 ms, o sea de 38 000 a 53 000 tokens por segundo, contra 1 500 a 1 800 de a
+  una: entre 22 y 33 veces más.
+- **Con 128:** entre 1,8 y 2,8 ms. Deja de ser gratis: el paso crece casi con las secuencias.
+- **El contexto:** con 64 secuencias y 255 tokens, entre 10 y 40 % más que con 32.
+- **Contra la CPU** en un hilo, unos 600 tokens por segundo: entre 60 y 90 veces con 64.
+- **La memoria:** 3,2 MB por secuencia; 203 con 64.
+
+### Cómo se midió
+
+Con el modelo entrenado, secuencias que ya tienen 32 o 255 tokens y un paso para todas, eligiendo el
+token con top-p = 0,9. Se compara con hacer un paso por secuencia con el mismo motor, y con un hilo de
+CPU, que es como la CPU rinde más en decode y que aquí no incluye elegir el token. Mediana de 20 corridas,
+dos corridas completas, se versiona la segunda.
+
+### Resultado
+
+| Contexto | Secuencias | Un paso | Tokens/s | Tokens/s, de a una | Contra de a una | Contra la CPU | KV caches |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 1 | 715 µs | 1 399 | 1 332 | 1,05 | 2,20 | 3 MB |
+| 32 | 2 | 690 µs | 2 900 | 1 354 | 2,14 | 4,56 | 6 MB |
+| 32 | 4 | 706 µs | 5 666 | 1 374 | 4,12 | 8,91 | 13 MB |
+| 32 | 8 | 779 µs | 10 265 | 1 358 | 7,56 | 16,14 | 25 MB |
+| 32 | 16 | 858 µs | 18 643 | 1 366 | 13,64 | 29,31 | 51 MB |
+| 32 | 32 | 983 µs | 32 545 | 1 336 | 24,35 | 51,17 | 101 MB |
+| 32 | 64 | 1,48 ms | 43 172 | 1 343 | 32,14 | 67,88 | 203 MB |
+| 32 | 128 | 2,05 ms | 62 448 | 1 363 | 45,83 | 98,19 | 405 MB |
+| 255 | 1 | 742 µs | 1 348 | 1 258 | 1,07 | 2,69 | 3 MB |
+| 255 | 2 | 753 µs | 2 657 | 1 272 | 2,09 | 5,31 | 6 MB |
+| 255 | 4 | 782 µs | 5 115 | 1 263 | 4,05 | 10,23 | 13 MB |
+| 255 | 8 | 831 µs | 9 626 | 1 261 | 7,63 | 19,24 | 25 MB |
+| 255 | 16 | 897 µs | 17 840 | 1 258 | 14,18 | 35,66 | 51 MB |
+| 255 | 32 | 1,19 ms | 26 832 | 1 258 | 21,33 | 53,64 | 101 MB |
+| 255 | 64 | 1,99 ms | 32 181 | 1 252 | 25,70 | 64,33 | 203 MB |
+| 255 | 128 | 2,92 ms | 43 813 | 1 257 | 34,85 | 87,59 | 405 MB |
+
+![Tiempo de un paso de decode según cuántas secuencias avanzan juntas, contra hacerlas de a una](../results/rtx3060ti/gpu_batch.png)
+
+`gpu_engine_test` hace avanzar juntas tres secuencias de distinto largo, saca una por la mitad y compara los
+logits de cada una con los de la CPU.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Un paso con una secuencia | de 0,55 a 0,7 ms | 715 µs con contexto 32 y 742 µs con 255 |
+| Con 16 | de 0,65 a 0,9 ms | 858 µs y 897 µs |
+| Con 64 | de 1,2 a 1,7 ms; de 38 000 a 53 000 tokens/s | 1,48 ms y 1,99 ms; 43 172 y 32 181 tokens/s |
+| Con 128 | de 1,8 a 2,8 ms | 2,05 ms y 2,92 ms |
+| 64 secuencias, de 32 a 255 de contexto | de 10 a 40 % más | 34 % más |
+| Contra un hilo de CPU, con 64 | de 60 a 90 veces | 67,88 y 64,33 |
+| Memoria con 64 | 203 MB | 203 MB |
+
+- **Hasta 16 secuencias el lote es casi gratis.** El paso de 16 tarda solo 20 % más que el de una: el tiempo
+  es lanzar kernels, y se lanzan los mismos. De 16 a 128 el paso empieza a crecer, pero con 128 todavía
+  rinde más que con 64.
+- **El contexto pesa más cuanto más grande es el lote.** Con una secuencia, pasar de 32 a 255 tokens agrega
+  4 %; con 128, 43 %. Las capas lineales comparten los pesos entre todas las filas, pero en la atención
+  cada secuencia lee sus propias claves y valores: ahí el lote no ahorra lecturas.
+- **La memoria no es el límite con este modelo.** 128 secuencias ocupan 405 MB de los 8 GB de la tarjeta. Cada
+  cache reserva el contexto entero aunque la secuencia sea corta.
+- **Dos estimaciones quedaron cortas:** el paso de una secuencia y el de 128 con el contexto lleno tardan
+  algo más de lo que había puesto como máximo.
+
+### Siguiente
+
+- Un servidor que llene ese lote con las peticiones de muchos clientes.
