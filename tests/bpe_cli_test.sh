@@ -22,6 +22,12 @@ done
 "$bpe" decode "$work/merges.txt" "$work/tokens.bin" "$work/back.txt" > /dev/null
 cmp "$work/text.txt" "$work/back.txt"
 
+# En la GPU, o en su emulacion, sale lo mismo.
+"$bpe" --gpu train "$work/text.txt" 20 "$work/merges_gpu.txt" > /dev/null
+cmp "$work/merges.txt" "$work/merges_gpu.txt"
+"$bpe" --gpu encode "$work/merges.txt" "$work/text.txt" "$work/tokens_gpu.bin" > /dev/null
+cmp "$work/tokens.bin" "$work/tokens_gpu.bin"
+
 # Dos bytes por token, y menos tokens que bytes tenia el texto.
 text_bytes=$(wc -c < "$work/text.txt")
 token_bytes=$(wc -c < "$work/tokens.bin")

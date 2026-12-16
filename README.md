@@ -11,7 +11,7 @@ el código de referencia en PyTorch están en el
 
 En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
 compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
-tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que producen los
+tokenizador en un hilo de CPU, con varios y en la GPU, el código de referencia del curso, los pasos que producen los
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
@@ -62,7 +62,8 @@ entrada 9 de la [bitácora](docs/bitacora.md).
 
 BPE a nivel de bytes: el vocabulario son los 256 bytes más un token por cada merge aprendido del
 corpus, 1024 en total. La versión de un hilo es la referencia. La de varios hilos, que es la que usa
-`bpe`, aprende exactamente los mismos merges 5 veces más rápido y codifica el corpus 7 veces más rápido.
+`bpe`, aprende exactamente los mismos merges 5 veces más rápido y codifica el corpus 7 veces más rápido. La de
+GPU, con `bpe --gpu`, los aprende en 0,53 segundos, 45 veces más rápido que un hilo. Para un prompt conviene la CPU.
 
 ```
 python3 tools/prepare_corpus.py                                        descarga el corpus en data/corpus.txt
@@ -268,6 +269,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `bpe_train_bench` | Cuánto tarda aprender los merges del corpus |
 | `bpe_encode_bench` | A qué velocidad se codifica y se decodifica un texto, según su tamaño |
 | `bpe_threads_bench` | Cuánto gana el tokenizador con varios hilos, al aprender y al codificar, y en qué paso se va el tiempo |
+| `gpu_bpe_bench` | Cuánto tarda la GPU en aprender los merges, de dos maneras, y desde qué tamaño de texto conviene codificar ahí |
 | `prefill_bench` | Cuánto tarda el prefill, el tiempo hasta el primer token, según el largo del prompt |
 | `decode_bench` | Cuánto cuesta generar un token según el contexto, con y sin KV cache y con ventana |
 | `kernels_bench` | Cuánto tarda cada operación del motor y qué parte del prefill y del decode se lleva |
@@ -291,6 +293,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/bpe_train_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_train.csv
 ./build/bpe_encode_bench --runs 10 --warmup 1 --csv results/<maquina>/bpe_encode.csv
 ./build/bpe_threads_bench --runs 5 --warmup 1 --csv results/<maquina>/bpe_threads.csv
+./build-cuda/gpu_bpe_bench --runs 10 --warmup 1 --csv results/<maquina>/gpu_bpe.csv
 ./build/prefill_bench --csv results/<maquina>/prefill.csv
 ./build/decode_bench --csv results/<maquina>/decode.csv
 ./build/kernels_bench --csv results/<maquina>/kernels.csv
