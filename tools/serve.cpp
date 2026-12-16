@@ -197,6 +197,14 @@ int serve(const Options& options) {
   server::Server server(options.cpu ? server::cpu_backend(weights) : server::gpu_backend(weights),
                         tokenizer,
                         options.slots);
+  // El modelo se carga en el hilo del servidor. Una peticion corta espera a que
+  // este listo: si no, los primeros tiempos serian los de cargarlo.
+  server::Request first;
+  first.max_tokens = 1;
+  server.submit(first).wait();
+  const server::Metrics& metrics = server.metrics();
+  const std::int64_t first_tokens = metrics.tokens;
+
   Results results;
   const auto start = std::chrono::steady_clock::now();
   {
@@ -216,8 +224,7 @@ int serve(const Options& options) {
       std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   server.close();
 
-  const server::Metrics& metrics = server.metrics();
-  const double tokens = static_cast<double>(metrics.tokens);
+  const double tokens = static_cast<double>(metrics.tokens - first_tokens);
   std::printf(
       "\nrespuestas   %zu de %d\n", results.completions.size(), options.clients * options.requests);
   std::printf("tokens       %.0f en %.2f s, %.0f por segundo\n", tokens, seconds, tokens / seconds);

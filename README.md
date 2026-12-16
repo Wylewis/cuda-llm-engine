@@ -283,6 +283,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 | `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
+| `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -304,6 +305,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
 ./build-cuda/gpu_batch_bench --csv results/<maquina>/gpu_batch.csv
 ./build/server_overhead_bench --csv results/<maquina>/server_overhead.csv
+./build-cuda/server_bench --runs 10 --warmup 1 --csv results/<maquina>/server.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
@@ -314,8 +316,8 @@ que no, son de antes de que existiera la forma rápida. `pool_bench` y los dos q
 `_threads_bench` miden con 1, 2, 4... hilos, hasta los que tenga la máquina.
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
-cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
-10 corridas tras 1 de calentamiento. La GPU se mide con eventos CUDA y la CPU con
+cuartiles y máximo. Los benchmarks del tokenizador y del servidor, que tardan segundos por corrida, se
+corren con 10 corridas tras 1 de calentamiento. La GPU se mide con eventos CUDA y la CPU con
 `std::chrono::steady_clock`. Una operación de pocos microsegundos se repite dentro de cada corrida
 hasta que dura al menos 2 ms. El CSV lleva en cada fila el entorno: GPU, driver, versión de CUDA,
 CPU y compilador.
@@ -404,6 +406,13 @@ CPU con 16 hilos, y generar un token, de 2,2 a 0,66 ms, entre 2,2 y 2,6 veces m�
 Varias secuencias en un mismo paso de decode: con 16 tarda solo 20 % más que con una, porque el
 tiempo se va en lanzar kernels y se lanzan los mismos. Con 64 y poco contexto salen 43 000 tokens por
 segundo, 32 veces más que haciéndolas de a una y 68 veces más que un hilo de CPU.
+
+![Cuánto espera cada respuesta con 64 clientes, según los lugares del lote](results/rtx3060ti/server.png)
+
+El servidor entero, con clientes que mandan una petición tras otra: 1 422 tokens por segundo con un cliente,
+13 550 con 16 y 23 056 con 64. Con 16 clientes la mitad de las respuestas llega completa en menos de 55 ms, y el
+primer token en menos de 2. Con menos lugares que clientes la GPU rinde lo mismo, pero casi todo el tiempo de cada
+respuesta es espera en la cola.
 
 La atención sola, con la forma de los modelos grandes del enunciado: con 2 048 posiciones tarda
 54 ms en la GPU, 138 en la CPU con 16 hilos y 1,6 s en uno. Una ventana de 128 la hace 8,3 veces

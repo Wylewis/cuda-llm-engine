@@ -311,3 +311,11 @@ for csv in results/*/server_overhead.csv; do
     --title "Tiempo de que cada hilo sume una vez en el contador de métricas, según cuántos hilos suman" \
     --xlabel "hilos"
 done
+
+for csv in results/*/server.csv; do
+  [ -e "$csv" ] || continue
+  series="gpu_queue_p50 clients=64,gpu_first_token_p95 clients=64"
+  plot "$csv" --x slots --series "$series,gpu_total_p50 clients=64,gpu_total_p95 clients=64" \
+    --title "Cuánto espera cada respuesta con 64 clientes, según los lugares del lote" \
+    --xlabel "lugares del lote"
+done
