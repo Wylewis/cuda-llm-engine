@@ -29,6 +29,12 @@ struct Options {
   int runs = 20;
   int warmup = 3;
   double min_batch_us = 2000.0;
+  // La GPU baja su reloj cuando tiene poco trabajo y tarda decimas de segundo
+  // de trabajo seguido en volver a subirlo; mientras tanto el mismo kernel mide
+  // hasta 9 veces mas (docs/bitacora.md, entrada 11). Por eso antes de medir
+  // se la hace trabajar gpu_ramp_us, y sus corridas duran mas que las de CPU.
+  double gpu_min_batch_us = 20000.0;
+  double gpu_ramp_us = 500000.0;
   bool quick = false;
   std::string csv_path;
 };
@@ -51,7 +57,8 @@ inline void print_usage(const char* program, const std::vector<ExtraOption>& ext
       "\n"
       "  --runs N           corridas medidas por caso (por defecto 20)\n"
       "  --warmup N         corridas de calentamiento, que se descartan (por defecto 3)\n"
-      "  --min-batch-ms X   cada corrida repite la operacion hasta durar X ms (por defecto 2)\n"
+      "  --min-batch-ms X   cada corrida repite la operacion hasta durar X ms (por defecto 2\n"
+      "                     en CPU y 20 en GPU)\n"
       "  --csv ARCHIVO      escribe los resultados en ARCHIVO, reemplazando su contenido\n"
       "  --quick            pocas corridas y pocos casos: solo comprueba que el benchmark corre\n");
   for (const ExtraOption& extra : extras) {
@@ -73,6 +80,7 @@ inline Options parse_options(int argc, char** argv, const std::vector<ExtraOptio
       options.warmup = std::atoi(argv[++i]);
     } else if (argument == "--min-batch-ms" && has_value) {
       options.min_batch_us = 1000.0 * std::atof(argv[++i]);
+      options.gpu_min_batch_us = options.min_batch_us;
     } else if (argument == "--csv" && has_value) {
       options.csv_path = argv[++i];
     } else {
@@ -90,6 +98,8 @@ inline Options parse_options(int argc, char** argv, const std::vector<ExtraOptio
     options.runs = 3;
     options.warmup = 1;
     options.min_batch_us = 0.0;
+    options.gpu_min_batch_us = 0.0;
+    options.gpu_ramp_us = 0.0;
   }
   if (options.runs < 1 || options.warmup < 0) {
     print_usage(argv[0], extras);

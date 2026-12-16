@@ -159,3 +159,40 @@ for csv in results/*/engine_threads.csv; do
     --title "Tiempo de un paso de decode según los hilos: repartiendo solo cuando conviene y repartiendo siempre" \
     --xlabel "hilos"
 done
+
+for csv in results/*/gpu_kernels.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  # Con cuantos hilos se midio cpu_mt en esa maquina.
+  threads=$(grep -m 1 ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/')
+  for kernel in linear_fc1 layer_norm gelu; do
+    case "$kernel" in
+      linear_fc1)
+        cpu="cpu_seq kernel=$kernel,cpu_opt kernel=$kernel"
+        title="Tiempo de la capa lineal de 256 a 1024 en CPU y en su primera versión de GPU, con y sin copias"
+        ;;
+      layer_norm)
+        cpu="cpu_seq kernel=$kernel"
+        title="Tiempo del LayerNorm en CPU y en su primera versión de GPU, con un hilo de GPU por fila"
+        ;;
+      gelu)
+        cpu="cpu_seq kernel=$kernel"
+        title="Tiempo de la GELU en CPU y en su primera versión de GPU, con y sin copias"
+        ;;
+    esac
+    series="$cpu,cpu_mt kernel=$kernel threads=$threads"
+    series="$series,gpu_naive kernel=$kernel,gpu_naive_e2e kernel=$kernel"
+    plot "$csv" --x rows --series "$series" --out "$dir/gpu_kernels_$kernel.png" \
+      --title "$title" --xlabel "filas, una por posición de la secuencia"
+  done
+  plot "$csv" --x outputs --series gpu_naive_outputs --out "$dir/gpu_kernels_outputs.png" \
+    --title "Tiempo en la GPU de la capa lineal de 1024 entradas con una fila, según cuántas salidas calcula" \
+    --xlabel "salidas, un hilo de GPU por cada una"
+  plot "$csv" --x inputs --series gpu_naive_inputs --out "$dir/gpu_kernels_inputs.png" \
+    --title "Tiempo en la GPU de la capa lineal de 256 filas y 1024 salidas, según cuántas entradas lee cada hilo" \
+    --xlabel "entradas que lee cada hilo"
+  series="gpu_naive_batch kernel=linear_fc2 rows=1,gpu_naive_batch kernel=linear_fc1 rows=256"
+  plot "$csv" --x batch_ms --series "$series" --out "$dir/gpu_kernels_batch.png" \
+    --title "Tiempo de un kernel tras 2 s de reposo de la GPU, según cuánto dura cada corrida de lanzamientos seguidos" \
+    --xlabel "duración mínima de cada corrida, en ms"
+done

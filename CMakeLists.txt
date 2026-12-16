@@ -99,8 +99,12 @@ function(add_engine_bench name)
 endfunction()
 
 mark_gpu_sources(
+  src/engine/gpu_kernels.cu
   tests/toolchain_test.cu
-  bench/launch_overhead_bench.cu)
+  tests/gpu_buffer_test.cu
+  tests/gpu_kernels_test.cu
+  bench/launch_overhead_bench.cu
+  bench/gpu_kernels_bench.cu)
 
 add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
 configure_engine_target(tokenizer)
@@ -113,7 +117,15 @@ add_library(engine STATIC
   src/engine/thread_pool.cpp)
 configure_engine_target(engine)
 
+# Los kernels de GPU del motor. Sin USE_CUDA son los mismos .cu sobre la
+# emulacion, y se construyen y se prueban igual.
+add_library(engine_gpu STATIC src/engine/gpu_kernels.cu)
+configure_engine_target(engine_gpu)
+
 add_engine_test(toolchain_test tests/toolchain_test.cu)
+add_engine_test(gpu_buffer_test tests/gpu_buffer_test.cu)
+add_engine_test(gpu_kernels_test tests/gpu_kernels_test.cu)
+target_link_libraries(gpu_kernels_test PRIVATE engine_gpu engine)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
 add_engine_test(bpe_test tests/bpe_test.cpp)
 target_link_libraries(bpe_test PRIVATE tokenizer)
@@ -141,6 +153,8 @@ add_test(NAME generate_cli_test
     $<TARGET_FILE:generate> ${CMAKE_SOURCE_DIR}/models/tinystories)
 
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
+add_engine_bench(gpu_kernels_bench bench/gpu_kernels_bench.cu)
+target_link_libraries(gpu_kernels_bench PRIVATE engine_gpu engine)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
