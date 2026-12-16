@@ -201,45 +201,76 @@ void test_weights_can_go_away() {
 void test_profile() {
   const Config config = small_config();
   const Weights weights = engine::random_weights(config, 40);
-  GpuEngine gpu(weights);
   const std::vector<Token> tokens = sample_tokens(6, config.vocab_size, 41);
-  engine::GpuCache cache = gpu.new_cache();
-  const std::vector<engine::OpTime> times = gpu.profile(tokens.data(), 6, cache);
-  EXPECT_TRUE(cache.pos() == 6);
 
-  std::vector<std::string> expected = {"upload_tokens", "embed"};
-  for (int layer = 0; layer < config.n_layers; ++layer) {
-    for (const char* op : {"layer_norm",
-                           "causal_conv",
-                           "shift_history",
-                           "add",
-                           "layer_norm",
-                           "linear_qkv",
-                           "store_kv",
-                           "attention_scores",
-                           "attention_softmax",
-                           "attention_mix",
-                           "linear_proj",
-                           "add",
-                           "layer_norm",
-                           "linear_fc1",
-                           "gelu",
-                           "linear_fc2",
-                           "add"}) {
+  // Las operaciones de una capa con los kernels de la primera version y con los
+  // optimizados, que hacen varias en uno.
+  const std::vector<std::string> naive = {"layer_norm",
+                                          "causal_conv",
+                                          "shift_history",
+                                          "add",
+                                          "layer_norm",
+                                          "linear_qkv",
+                                          "store_kv",
+                                          "attention_scores",
+                                          "attention_softmax",
+                                          "attention_mix",
+                                          "linear_proj",
+                                          "add",
+                                          "layer_norm",
+                                          "linear_fc1",
+                                          "gelu",
+                                          "linear_fc2",
+                                          "add"};
+  const std::vector<std::string> optimized = {"layer_norm",
+                                              "causal_conv",
+                                              "shift_history",
+                                              "layer_norm",
+                                              "linear_qkv",
+                                              "store_kv",
+                                              "attention",
+                                              "linear_proj",
+                                              "layer_norm",
+                                              "linear_fc1",
+                                              "linear_fc2"};
+  for (const bool opt : {false, true}) {
+    GpuEngine gpu(weights, opt ? GpuKernels{} : GpuKernels::naive());
+    engine::GpuCache cache = gpu.new_cache();
+    const std::vector<engine::OpTime> times = gpu.profile(tokens.data(), 6, cache);
+    EXPECT_TRUE(cache.pos() == 6);
+    std::vector<std::string> expected = {"upload_tokens", "embed"};
+    for (int layer = 0; layer < config.n_layers; ++layer) {
+      const std::vector<std::string>& ops = opt ? optimized : naive;
+      expected.insert(expected.end(), ops.begin(), ops.end());
+    }
+    for (const char* op : {"layer_norm", "linear_logits", "download_logits"}) {
       expected.push_back(op);
     }
+    std::vector<std::string> actual;
+    bool all_positive = true;
+    for (const engine::OpTime& time : times) {
+      actual.push_back(time.op);
+      all_positive = all_positive && time.us >= 0.0;
+    }
+    EXPECT_TRUE(actual == expected);
+    EXPECT_TRUE(all_positive);
   }
-  for (const char* op : {"layer_norm", "linear_logits", "download_logits"}) {
-    expected.push_back(op);
+}
+
+// Cada optimizacion por separado, que es como se miden, da lo mismo.
+void test_each_optimization() {
+  const Config config = small_config(5);
+  const Weights weights = engine::random_weights(config, 60);
+  const std::vector<Token> tokens = sample_tokens(9, config.vocab_size, 61);
+  const std::vector<float> expected = CpuEngine(weights).forward(tokens.data(), 9);
+  for (const GpuKernels kernels : {GpuKernels{true, false, false, false},
+                                   GpuKernels{false, true, false, false},
+                                   GpuKernels{false, false, true, false},
+                                   GpuKernels{false, false, false, true},
+                                   GpuKernels{true, false, false, true}}) {
+    GpuEngine gpu(weights, kernels);
+    EXPECT_TRUE(same_logits(gpu.forward(tokens.data(), 9), expected, false));
   }
-  bool same_order = times.size() == expected.size();
-  bool all_positive = true;
-  for (std::size_t i = 0; same_order && i < times.size(); ++i) {
-    same_order = times[i].op == expected[i];
-    all_positive = all_positive && times[i].us >= 0.0;
-  }
-  EXPECT_TRUE(same_order);
-  EXPECT_TRUE(all_positive);
 }
 
 void test_rejects_bad_sequences() {
@@ -278,6 +309,7 @@ int main() {
   }
   test_weights_can_go_away();
   test_profile();
+  test_each_optimization();
   test_rejects_bad_sequences();
   std::printf("backend: %s | mayor diferencia con la CPU, relativa al mayor logit: %.2g\n",
               CUDA_BACKEND,

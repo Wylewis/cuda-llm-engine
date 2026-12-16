@@ -28,14 +28,26 @@ namespace cpu = engine::cpu;
 namespace gpu = engine::gpu;
 using gpu::Buffer;
 
-using Linear = void (*)(const float*, const float*, const float*, float*, int, int, int);
+using Linear =
+    void (*)(const float*, const float*, const float*, float*, int, int, int, gpu::opt::Finish);
+
+void naive(const float* x,
+           const float* weight,
+           const float* bias,
+           float* y,
+           int rows,
+           int in,
+           int out,
+           gpu::opt::Finish) {
+  gpu::linear(x, weight, bias, y, rows, in, out);
+}
 
 struct Variant {
   const char* name;
   Linear run;
 };
 
-const Variant VARIANTS[] = {{"naive", gpu::linear},
+const Variant VARIANTS[] = {{"naive", naive},
                             {"warp", gpu::opt::linear_warp},
                             {"tiled", gpu::opt::linear_tiled},
                             {"registers", gpu::opt::linear_registers}};
@@ -114,7 +126,8 @@ int main(int argc, char** argv) {
                       device_y.data(),
                       rows,
                       shape.in,
-                      shape.out);
+                      shape.out,
+                      gpu::opt::Finish::Write);
         });
         report.add(variant.name, params, stats);
         medians[{variant.name, {shape.name, rows}}] = stats.median_us;

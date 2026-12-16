@@ -261,3 +261,30 @@ for csv in results/*/gpu_prefill_linear.csv; do
     --title "Tiempo hasta el primer token con la capa lineal de GPU en su primera versión y optimizada" \
     --xlabel "tokens del prompt"
 done
+
+for csv in results/*/gpu_attention_opt.csv; do
+  [ -e "$csv" ] || continue
+  shape="d_model=1024 window=0"
+  threads=$(grep -m 1 ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/')
+  plot "$csv" --x tokens \
+    --series "cpu_mt $shape threads=$threads,gpu_naive $shape,gpu_fused $shape,gpu_split $shape" \
+    --title "Tiempo de la atención completa con d_model 1024: con la matriz de puntajes en memoria y sin ella" \
+    --xlabel "posiciones de la secuencia"
+done
+
+for csv in results/*/gpu_prefill_opt.csv; do
+  [ -e "$csv" ] || continue
+  threads=$(grep ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/' | sort -n | tail -n 1)
+  plot "$csv" --x tokens \
+    --series "cpu_mt threads=$threads,gpu_naive,gpu_linear,gpu_layer_norm,gpu_attention,gpu_opt" \
+    --title "Tiempo hasta el primer token en la GPU, agregando una optimización por vez" \
+    --xlabel "tokens del prompt"
+done
+
+for csv in results/*/gpu_decode_opt.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x context \
+    --series "cpu_opt,gpu_naive,gpu_linear,gpu_layer_norm,gpu_attention,gpu_opt" \
+    --title "Tiempo de generar un token en la GPU, agregando una optimización por vez" \
+    --xlabel "tokens que ya hay en el contexto"
+done

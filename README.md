@@ -16,8 +16,8 @@ tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el 
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
 En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
-con prefill y decode, y da los mismos tokens que PyTorch. La capa lineal, donde se iba el 77 %
-del prefill, ya está optimizada, y con ella la GPU le gana a la CPU también al generar. Cada parte del proyecto entra por su propio pull request.
+con prefill y decode, y da los mismos tokens que PyTorch; y una segunda versión optimizada de los
+kernels donde se iba el tiempo, entre 3 y 7 veces más rápida. Cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -347,6 +347,13 @@ que en su forma directa en un hilo. Empata con la CPU en 4 tokens y la mayor ven
 la tiene con 32. Las capas lineales son el 77 % de ese tiempo y la atención, el 8.
 
 ![Tiempo de la atención completa y con ventana de 128, en CPU y en GPU](results/rtx3060ti/gpu_attention_window.png)
+
+![Tiempo hasta el primer token en la GPU, agregando una optimización por vez](results/rtx3060ti/gpu_prefill_opt.png)
+
+El mismo prefill con los kernels optimizados, agregados de a uno: la capa lineal en la memoria
+compartida y en registros, el LayerNorm con un warp por fila, la atención sin su matriz de puntajes
+y menos lanzamientos. El prompt de 256 tokens pasa de 22,5 a 3,1 ms, 10,7 veces más rápido que la
+CPU con 16 hilos, y generar un token, de 2,2 a 0,66 ms, entre 2,2 y 2,6 veces más rápido que la CPU.
 
 La atención sola, con la forma de los modelos grandes del enunciado: con 2 048 posiciones tarda
 54 ms en la GPU, 138 en la CPU con 16 hilos y 1,6 s en uno. Una ventana de 128 la hace 8,3 veces

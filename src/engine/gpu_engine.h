@@ -50,10 +50,15 @@ class GpuCache {
 // eligen por separado para medir cuanto aporta cada una.
 struct GpuKernels {
   bool linear = true;
+  bool layer_norm = true;
+  bool attention = true;
+  // Menos lanzamientos: las sumas residuales y la GELU las hace el mismo kernel
+  // que calcula lo que se suma. Las capas lineales, solo si `linear`.
+  bool fused = true;
 
   // Todas en su primera version.
   static GpuKernels naive() {
-    return {false};
+    return {false, false, false, false};
   }
 
   // Si las cuentas de una posicion son las mismas, en el mismo orden, sin
@@ -61,7 +66,7 @@ struct GpuKernels {
   // optimizadas eligen otro kernel, o reparten la suma de otra forma, segun el
   // tamano.
   bool same_bits() const {
-    return !linear;
+    return !linear && !layer_norm && !attention && !fused;
   }
 };
 
