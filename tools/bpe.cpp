@@ -1,6 +1,7 @@
 // El tokenizador desde la linea de comandos: aprender los merges de un texto,
 // codificar un texto a tokens y decodificar tokens a texto.
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -8,9 +9,12 @@
 #include <exception>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "src/engine/thread_pool.h"
 #include "src/tokenizer/bpe.h"
+#include "src/tokenizer/bpe_threads.h"
 
 namespace {
 
@@ -22,6 +26,11 @@ void print_usage() {
       "  bpe encode MERGES TEXTO TOKENS    codifica TEXTO y guarda los tokens en TOKENS\n"
       "  bpe decode MERGES TOKENS TEXTO    decodifica TOKENS y guarda el texto en TEXTO\n"
       "Los tokens se guardan como uint16 little-endian, el formato de reference/train.py.\n");
+}
+
+// Con todos los hilos de la maquina: el resultado no depende de cuantos sean.
+int all_threads() {
+  return static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
 }
 
 // Los bytes de un token, legibles en una terminal.
@@ -55,7 +64,9 @@ int train(const std::string& text_path, const std::string& count, const std::str
 
   const auto start = std::chrono::steady_clock::now();
   std::vector<bpe::Token> encoded;
-  const std::vector<bpe::Merge> merges = bpe::train(text, static_cast<int>(merge_count), &encoded);
+  engine::ThreadPool pool(all_threads());
+  const std::vector<bpe::Merge> merges =
+      bpe::train(text, static_cast<int>(merge_count), pool, &encoded);
   const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
   bpe::save_merges(merges_path, merges);
 
@@ -84,7 +95,8 @@ int train(const std::string& text_path, const std::string& count, const std::str
 int encode(const std::string& merges_path, const std::string& text_path, const std::string& out) {
   const bpe::Tokenizer tokenizer(bpe::load_merges(merges_path));
   const std::string text = bpe::read_file(text_path);
-  const std::vector<bpe::Token> tokens = tokenizer.encode(text);
+  engine::ThreadPool pool(all_threads());
+  const std::vector<bpe::Token> tokens = bpe::encode(tokenizer, text, pool);
   bpe::save_tokens(out, tokens);
   std::printf("%s: %zu bytes -> %zu tokens en %s\n",
               text_path.c_str(),

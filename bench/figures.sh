@@ -319,3 +319,10 @@ for csv in results/*/server.csv; do
     --title "Cuánto espera cada respuesta con 64 clientes, según los lugares del lote" \
     --xlabel "lugares del lote"
 done
+
+for csv in results/*/bpe_threads.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x threads --series "train_cpu_mt merges=768,encode_cpu_mt merges=768" \
+    --title "Tiempo de aprender 768 merges del corpus y de codificarlo entero, según los hilos" \
+    --xlabel "hilos"
+done
