@@ -326,3 +326,10 @@ for csv in results/*/bpe_threads.csv; do
     --title "Tiempo de aprender 768 merges del corpus y de codificarlo entero, según los hilos" \
     --xlabel "hilos"
 done
+
+for csv in results/*/gpu_bpe.csv; do
+  [ -e "$csv" ] || continue
+  plot "$csv" --x bytes --series "encode_cpu_seq,encode_cpu_mt,encode_gpu" \
+    --title "Tiempo de codificar un texto según su tamaño, en la CPU y en la GPU" \
+    --xlabel "bytes del texto"
+done

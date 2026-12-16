@@ -4098,3 +4098,107 @@ Los merges y los tokens son byte a byte los del modelo entrenado, con cualquier 
 ### Siguiente
 
 - El tokenizador en la GPU, también con una forma que corrija la tabla en lugar de volver a contar.
+
+## 21. El tokenizador en la GPU
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `gpu_bpe_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_bpe.csv`](../results/rtx3060ti/gpu_bpe.csv)
+- **Figura:** [`gpu_bpe.png`](../results/rtx3060ti/gpu_bpe.png)
+
+### Pregunta
+
+¿Cuánto tarda la GPU en aprender los 768 merges del corpus, y qué parte del tokenizador conviene llevar ahí? ¿Desde
+qué tamaño de texto conviene codificar en la GPU?
+
+### Qué esperaba
+
+Escrito antes de medir en la GPU. Cada merge elige el par más frecuente con una reducción sobre la tabla y después
+reescribe el texto sin huecos: cada bloque de hilos cuenta cuántos tokens le quedan, una suma de prefijos dice dónde
+empieza cada bloque y otra pasada escribe. Hay dos formas de tener la tabla al día. La directa la borra y vuelve a contar
+todo el texto con sumas atómicas, como en la CPU. La otra cuenta una sola vez, y en cada merge corrige solo los pares
+que cambiaron, que son los vecinos de cada fusión.
+
+- **Volviendo a contar:** entre 3 y 9 ms por merge, de 2,5 a 7 s en total. Son 9 millones de sumas atómicas en promedio, y
+  muchas caen en los mismos contadores.
+- **Corrigiendo los vecinos:** entre 0,3 y 0,6 ms por merge, de 0,25 a 0,5 s en total: entre 40 y 80 veces más rápido que los
+  20,5 s de un hilo de CPU.
+- **Elegir el par** pasa a ser una parte grande: recorrer un millón de contadores son unos 50 µs, y con los lanzamientos y la
+  copia del resultado, cerca de 100.
+- **Codificar el corpus:** entre 0,1 y 0,25 s, de 90 a 220 MB/s. Es el mismo reemplazo, sin la tabla.
+- **Codificar un prompt** de 256 bytes: unos 30 ms contra 0,07 en la CPU, porque son 768 merges y cada uno lanza tres kernels
+  aunque no haya casi nada que hacer. La GPU conviene desde unos 100 KB.
+
+### Cómo se midió
+
+Sobre el corpus entero, 22,1 MB. Los tiempos son de punta a punta: incluyen pedir la memoria, copiar el texto a la GPU y, al
+codificar, traer los tokens. Mediana de 10 corridas tras 1 de calentamiento, dos corridas completas, se versiona la segunda. La CPU
+con 16 hilos se mide en la misma corrida. Se comprueba que los merges y los tokens son los de la CPU.
+
+### Resultado
+
+Aprender:
+
+| Merges | CPU, 16 hilos | GPU, volviendo a contar | GPU, corrigiendo la tabla |
+|---:|---:|---:|---:|
+| 256 | 1,05 s | 0,376 s | 0,239 s |
+| 512 | 2,44 s | 0,589 s | 0,378 s |
+| 768 | 4,85 s | 0,820 s | 0,529 s |
+
+En qué se va el tiempo con 768 merges, en una corrida aparte que espera a la GPU después de cada paso:
+
+|  | Contar | Elegir | Reemplazar |
+|---:|---:|---:|---:|
+| Volviendo a contar | 0,35 s | 0,076 s | 0,37 s |
+| Corrigiendo la tabla | 0,0030 s | 0,089 s | 0,39 s |
+
+Codificar con 768 merges:
+
+| Texto | CPU, un hilo | CPU, 16 hilos | GPU |
+|---:|---:|---:|---:|
+| 256 bytes | 5,0 MB/s | 5,1 MB/s | 0,0049 MB/s |
+| 2 KB | 5,4 MB/s | 5,1 MB/s | 0,039 MB/s |
+| 16 KB | 4,2 MB/s | 4,0 MB/s | 0,27 MB/s |
+| 128 KB | 4,0 MB/s | 22,1 MB/s | 1,8 MB/s |
+| 1 MB | 4,4 MB/s | 35,1 MB/s | 14,0 MB/s |
+| 8 MB | 5,1 MB/s | 37,0 MB/s | 44,6 MB/s |
+| el corpus, 22,1 MB | 5,1 MB/s | 36,8 MB/s | 51,5 MB/s |
+
+![Tiempo de codificar un texto según su tamaño, en la CPU y en la GPU](../results/rtx3060ti/gpu_bpe.png)
+
+### Lo que salió mal
+
+- **Una condición de más en el kernel.** Al poner errores a propósito, quitarle una condición no cambiaba ningún resultado: evitaba restar un
+  par que de todos modos se pone en cero después. Se sacó.
+- **La PC se reinició sola minutos después de medir**, con un error de memoria de Windows. Se suma a lo que cuenta la entrada 16. Los
+  merges y los tokens se comparan con los de la CPU en la misma corrida, y las dos corridas completas coinciden.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| 768 merges volviendo a contar | de 2,5 a 7 s | 0,820 s |
+| 768 merges corrigiendo la tabla | de 0,25 a 0,5 s | 0,529 s |
+| Contra un hilo de CPU | de 40 a 80 veces | 45 veces |
+| Elegir el par | cerca de 100 µs por merge | 116 µs |
+| Codificar el corpus | de 90 a 220 MB/s | 51,5 |
+| Codificar 256 bytes | unos 30 ms | 52 ms, contra 0,051 en la CPU |
+| Desde dónde conviene la GPU | unos 100 KB | entre 128 KB y 1 MB contra un hilo; entre 1 y 8 MB contra 16 |
+
+- **Aprender conviene en la GPU.** 0,529 s contra 23,9 en un hilo y 4,85 con 16: 45 y 9,2 veces más rápido. Parte de eso es el algoritmo,
+  porque la CPU vuelve a contar en cada merge. Haciendo las dos lo mismo, la GPU es 5,9 veces más rápida que los 16 hilos.
+- **Las sumas atómicas son mucho más rápidas de lo que pensaba.** Contar todo en cada merge son 7 000 millones de sumas en
+  0,35 s, unas 20 por nanosegundo, aunque muchas caen en los mismos contadores. Por eso corregir la tabla en lugar de volver a
+  contar ahorra 35 % y no las diez veces que esperaba.
+- **Ahora manda reescribir el texto**, con 81 % del tiempo. Son dos pasadas sobre el texto en cada merge, aunque al final un merge cambie
+  muy pocos lugares.
+- **Codificar un prompt en la GPU no tiene sentido.** Son 768 merges y cada uno lanza tres kernels y trae la longitud nueva: 68 µs por merge aunque
+  no haya nada que hacer. El servidor codifica en la CPU, en el hilo del cliente.
+- **Codificar el corpus en la GPU gana por poco**, 1,4 veces contra 16 hilos. Las dos hacen las mismas 768 pasadas.
+
+### Siguiente
+
+- No reescribir los tramos del texto donde el merge no cambia nada.
+- Codificar por palabras o por cuentos con una tabla de merges, en lugar de una pasada por merge.
+- La comparación con `tokenizers` de Hugging Face, que pide el enunciado.

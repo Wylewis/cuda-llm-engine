@@ -15,16 +15,20 @@
 #include "src/engine/thread_pool.h"
 #include "src/tokenizer/bpe.h"
 #include "src/tokenizer/bpe_threads.h"
+#include "src/tokenizer/gpu_bpe.h"
 
 namespace {
 
 void print_usage() {
   std::printf(
-      "uso:\n"
+      "uso: bpe [--gpu] ORDEN ...\n"
       "  bpe train TEXTO CANTIDAD MERGES   aprende CANTIDAD merges de TEXTO y los guarda en "
       "MERGES\n"
       "  bpe encode MERGES TEXTO TOKENS    codifica TEXTO y guarda los tokens en TOKENS\n"
       "  bpe decode MERGES TOKENS TEXTO    decodifica TOKENS y guarda el texto en TEXTO\n"
+      "Aprender y codificar usan todos los hilos de la CPU; con --gpu, la GPU (compilado sin CUDA, "
+      "su\n"
+      "emulacion, que es lenta). El resultado es el mismo.\n"
       "Los tokens se guardan como uint16 little-endian, el formato de reference/train.py.\n");
 }
 
@@ -54,7 +58,10 @@ std::string printable(const std::string& bytes) {
   return text + "\"";
 }
 
-int train(const std::string& text_path, const std::string& count, const std::string& merges_path) {
+int train(const std::string& text_path,
+          const std::string& count,
+          const std::string& merges_path,
+          bool gpu) {
   char* end = nullptr;
   const long merge_count = std::strtol(count.c_str(), &end, 10);
   if (count.empty() || *end != '\0' || merge_count < 0 || merge_count > bpe::MAX_VOCAB_SIZE) {
@@ -64,9 +71,13 @@ int train(const std::string& text_path, const std::string& count, const std::str
 
   const auto start = std::chrono::steady_clock::now();
   std::vector<bpe::Token> encoded;
-  engine::ThreadPool pool(all_threads());
-  const std::vector<bpe::Merge> merges =
-      bpe::train(text, static_cast<int>(merge_count), pool, &encoded);
+  std::vector<bpe::Merge> merges;
+  if (gpu) {
+    merges = bpe::gpu::train(text, static_cast<int>(merge_count), &encoded);
+  } else {
+    engine::ThreadPool pool(all_threads());
+    merges = bpe::train(text, static_cast<int>(merge_count), pool, &encoded);
+  }
   const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
   bpe::save_merges(merges_path, merges);
 
@@ -92,11 +103,19 @@ int train(const std::string& text_path, const std::string& count, const std::str
   return 0;
 }
 
-int encode(const std::string& merges_path, const std::string& text_path, const std::string& out) {
+int encode(const std::string& merges_path,
+           const std::string& text_path,
+           const std::string& out,
+           bool gpu) {
   const bpe::Tokenizer tokenizer(bpe::load_merges(merges_path));
   const std::string text = bpe::read_file(text_path);
-  engine::ThreadPool pool(all_threads());
-  const std::vector<bpe::Token> tokens = bpe::encode(tokenizer, text, pool);
+  std::vector<bpe::Token> tokens;
+  if (gpu) {
+    tokens = bpe::gpu::encode(tokenizer, text);
+  } else {
+    engine::ThreadPool pool(all_threads());
+    tokens = bpe::encode(tokenizer, text, pool);
+  }
   bpe::save_tokens(out, tokens);
   std::printf("%s: %zu bytes -> %zu tokens en %s\n",
               text_path.c_str(),
@@ -122,19 +141,24 @@ int decode(const std::string& merges_path, const std::string& tokens_path, const
 }
 
 int main(int argc, char** argv) {
-  const std::string command = argc > 1 ? argv[1] : "";
-  if (argc != 5 || (command != "train" && command != "encode" && command != "decode")) {
+  std::vector<std::string> arguments(argv + 1, argv + argc);
+  const bool gpu = !arguments.empty() && arguments[0] == "--gpu";
+  if (gpu) {
+    arguments.erase(arguments.begin());
+  }
+  const std::string command = arguments.empty() ? "" : arguments[0];
+  if (arguments.size() != 4 || (command != "train" && command != "encode" && command != "decode")) {
     print_usage();
     return command == "--help" ? 0 : 2;
   }
   try {
     if (command == "train") {
-      return train(argv[2], argv[3], argv[4]);
+      return train(arguments[1], arguments[2], arguments[3], gpu);
     }
     if (command == "encode") {
-      return encode(argv[2], argv[3], argv[4]);
+      return encode(arguments[1], arguments[2], arguments[3], gpu);
     }
-    return decode(argv[2], argv[3], argv[4]);
+    return decode(arguments[1], arguments[2], arguments[3]);
   } catch (const std::exception& error) {
     std::fprintf(stderr, "bpe: %s\n", error.what());
     return 1;

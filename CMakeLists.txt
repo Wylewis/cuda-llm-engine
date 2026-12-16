@@ -99,6 +99,7 @@ function(add_engine_bench name)
 endfunction()
 
 mark_gpu_sources(
+  src/tokenizer/gpu_bpe.cu
   src/engine/gpu_engine.cu
   src/engine/gpu_kernels.cu
   src/engine/gpu_opt_kernels.cu
@@ -111,6 +112,7 @@ mark_gpu_sources(
   tests/gpu_sampling_test.cu
   tests/gpu_engine_test.cu
   tests/gpu_reference_test.cu
+  tests/gpu_bpe_test.cu
   bench/launch_overhead_bench.cu
   bench/gpu_kernels_bench.cu
   bench/gpu_linear_bench.cu
@@ -119,7 +121,8 @@ mark_gpu_sources(
   bench/gpu_prefill_bench.cu
   bench/gpu_decode_bench.cu
   bench/gpu_batch_bench.cu
-  bench/server_bench.cu)
+  bench/server_bench.cu
+  bench/gpu_bpe_bench.cu)
 
 
 add_library(engine STATIC
@@ -138,6 +141,10 @@ add_library(tokenizer STATIC
 configure_engine_target(tokenizer)
 # Solo por su pool de hilos.
 target_link_libraries(tokenizer PUBLIC engine)
+
+add_library(tokenizer_gpu STATIC src/tokenizer/gpu_bpe.cu)
+configure_engine_target(tokenizer_gpu)
+target_link_libraries(tokenizer_gpu PUBLIC tokenizer)
 
 # El motor de GPU y sus kernels. Sin USE_CUDA son los mismos .cu sobre la
 # emulacion, y se construyen y se prueban igual.
@@ -169,6 +176,8 @@ foreach(name
   add_engine_test(${name} tests/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()
+add_engine_test(gpu_bpe_test tests/gpu_bpe_test.cu)
+target_link_libraries(gpu_bpe_test PRIVATE tokenizer_gpu)
 add_engine_test(bench_harness_test tests/bench_harness_test.cpp)
 foreach(name
     bpe_test
@@ -197,7 +206,7 @@ endforeach()
 
 add_executable(bpe tools/bpe.cpp)
 configure_engine_target(bpe)
-target_link_libraries(bpe PRIVATE tokenizer)
+target_link_libraries(bpe PRIVATE tokenizer_gpu)
 add_test(NAME bpe_cli_test COMMAND sh ${CMAKE_SOURCE_DIR}/tests/bpe_cli_test.sh $<TARGET_FILE:bpe>)
 
 add_executable(generate tools/generate.cpp)
@@ -236,6 +245,8 @@ add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
 target_link_libraries(bpe_encode_bench PRIVATE tokenizer)
 add_engine_bench(bpe_threads_bench bench/bpe_threads_bench.cpp)
 target_link_libraries(bpe_threads_bench PRIVATE tokenizer)
+add_engine_bench(gpu_bpe_bench bench/gpu_bpe_bench.cu)
+target_link_libraries(gpu_bpe_bench PRIVATE tokenizer_gpu)
 foreach(name
     prefill_bench
     decode_bench
