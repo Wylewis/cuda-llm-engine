@@ -16,13 +16,9 @@
 
 namespace bench {
 
+// Hace trabajar a la tarjeta gpu_ramp_us para que suba su reloj.
 template <class Operation>
-Stats measure_gpu(const Options& options, Operation&& operation) {
-#ifdef __CUDACC__
-  cudaEvent_t start;
-  cudaEvent_t stop;
-  CHECK(cudaEventCreate(&start));
-  CHECK(cudaEventCreate(&stop));
+void ramp_gpu(const Options& options, Operation&& operation) {
   // De a varios lanzamientos seguidos: si se esperara tras cada uno, la
   // tarjeta veria ratos sin trabajo y no llegaria a su reloj maximo.
   constexpr int RAMP_BURST = 4;
@@ -37,6 +33,16 @@ Stats measure_gpu(const Options& options, Operation&& operation) {
     }
     CHECK(cudaDeviceSynchronize());
   }
+}
+
+template <class Operation>
+Stats measure_gpu(const Options& options, Operation&& operation) {
+#ifdef __CUDACC__
+  ramp_gpu(options, operation);
+  cudaEvent_t start;
+  cudaEvent_t stop;
+  CHECK(cudaEventCreate(&start));
+  CHECK(cudaEventCreate(&stop));
   Options sustained = options;
   sustained.min_batch_us = options.gpu_min_batch_us;
   const Stats stats = measure(sustained, [&](long iterations) {

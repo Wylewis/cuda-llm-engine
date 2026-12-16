@@ -25,6 +25,7 @@
 
 #include "cuda_compat.h"
 #include "bench/engine_model.h"
+#include "bench/gpu_accuracy.h"
 #include "bench/gpu_clock.h"
 #include "bench/harness.h"
 #include "src/engine/cpu_kernels.h"
@@ -104,45 +105,6 @@ std::string wins(const Medians& medians,
     }
   }
   return text.empty() ? "ninguna" : text;
-}
-
-// Compara `count` valores que bajaron de la GPU con los de CPU. Los da por
-// buenos si distan menos que RELATIVE_TOLERANCE del mayor valor de la salida,
-// o si son identicos cuando la operacion solo suma. Las cotas por operacion
-// estan en tests/gpu_kernels_test.cu; aqui solo se descarta, en la misma
-// corrida en que se mide, un kernel que calcule mal.
-constexpr double RELATIVE_TOLERANCE = 1e-5;
-
-struct Accuracy {
-  double error = 0.0;
-  double largest = 0.0;
-};
-
-void check(const std::string& what,
-           const float* actual,
-           const float* expected,
-           std::size_t count,
-           bool exact,
-           Accuracy& worst) {
-  double error = 0.0;
-  double largest = 0.0;
-  for (std::size_t i = 0; i < count; ++i) {
-    error = std::max(error,
-                     std::fabs(static_cast<double>(actual[i]) - static_cast<double>(expected[i])));
-    largest = std::max(largest, std::fabs(static_cast<double>(expected[i])));
-  }
-  const double tolerance = exact ? 0.0 : RELATIVE_TOLERANCE * std::max(1.0, largest);
-  // Negado a proposito: un NaN tampoco pasa.
-  if (!(error <= tolerance)) {
-    std::fprintf(stderr,
-                 "%s: la GPU difiere de la CPU en %g y la tolerancia es %g\n",
-                 what.c_str(),
-                 error,
-                 tolerance);
-    std::exit(1);
-  }
-  worst.error = std::max(worst.error, error);
-  worst.largest = std::max(worst.largest, largest);
 }
 
 void print_cell(const Medians& medians, const std::string& variant, const Case& c, int rows) {
@@ -519,7 +481,7 @@ int main(int argc, char** argv) {
   bench::describe_model(config);
 
   Medians medians;
-  std::map<std::string, Accuracy> accuracy;
+  std::map<std::string, bench::Accuracy> accuracy;
   for (const Case& c : cases) {
     for (const int rows : row_counts) {
       const std::size_t written = c.cells(rows);
@@ -576,7 +538,7 @@ int main(int argc, char** argv) {
                device_out.download(gpu_out.data(), written);
              }));
 
-      check(params, gpu_out.data(), expected.data(), written, c.exact, accuracy[c.kernel]);
+      bench::check(params, gpu_out.data(), expected.data(), written, c.exact, accuracy[c.kernel]);
     }
   }
 
@@ -606,12 +568,12 @@ int main(int argc, char** argv) {
     cpu::linear(
         activated.data(), layer.fc2_weight, layer.fc2_bias, expected.data(), 1, 4 * d, outputs);
     device_out.download(gpu_out.data(), static_cast<std::size_t>(outputs));
-    check("gpu_naive_outputs " + params,
-          gpu_out.data(),
-          expected.data(),
-          static_cast<std::size_t>(outputs),
-          false,
-          accuracy["linear_fc2"]);
+    bench::check("gpu_naive_outputs " + params,
+                 gpu_out.data(),
+                 expected.data(),
+                 static_cast<std::size_t>(outputs),
+                 false,
+                 accuracy["linear_fc2"]);
   }
 
   // Lo mismo desde el otro lado: fc1 con todas las filas y todas sus salidas,
@@ -640,12 +602,12 @@ int main(int argc, char** argv) {
     cpu::linear(
         normed.data(), layer.fc1_weight, layer.fc1_bias, expected.data(), max_rows, inputs, 4 * d);
     device_out.download(gpu_out.data(), 4 * cells);
-    check("gpu_naive_inputs " + params,
-          gpu_out.data(),
-          expected.data(),
-          4 * cells,
-          false,
-          accuracy["linear_fc1"]);
+    bench::check("gpu_naive_inputs " + params,
+                 gpu_out.data(),
+                 expected.data(),
+                 4 * cells,
+                 false,
+                 accuracy["linear_fc1"]);
   }
 
   // Por que el arnes hace trabajar a la tarjeta antes de medir y usa corridas
@@ -811,7 +773,7 @@ int main(int argc, char** argv) {
       "mayor valor",
       "mayor error");
   for (const Case& c : cases) {
-    const Accuracy& worst = accuracy.at(c.kernel);
+    const bench::Accuracy& worst = accuracy.at(c.kernel);
     std::printf("%-14s %14.4g %14.3g\n", c.kernel.c_str(), worst.largest, worst.error);
   }
 

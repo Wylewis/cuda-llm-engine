@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -55,6 +56,8 @@ Worst worst_linear{"linear"};
 Worst worst_gelu{"gelu"};
 Worst worst_add{"add"};
 Worst worst_causal_conv{"causal_conv"};
+Worst worst_store{"store_kv"};
+Worst worst_attention{"attention"};
 
 // Compara una salida con la de CPU. Con tolerancia 0 tiene que ser identica
 // tambien en la GPU.
@@ -416,6 +419,236 @@ void test_causal_conv() {
   }
 }
 
+void test_store_keys_values() {
+  struct Case {
+    int rows;
+    int first_pos;
+    int n_heads;
+    int head_dim;
+    int capacity;
+  };
+
+  std::uint32_t seed = 7000;
+  // 11 x 2 x 32 valores pasan de un bloque y no lo completan.
+  for (const Case& c :
+       {Case{1, 0, 1, 1, 1}, Case{1, 4, 2, 8, 9}, Case{3, 2, 3, 5, 7}, Case{11, 0, 4, 8, 11}}) {
+    const int d_model = c.n_heads * c.head_dim;
+    const std::size_t size = static_cast<std::size_t>(c.capacity * d_model);
+    const std::vector<float> qkv =
+        pseudo_random(static_cast<std::size_t>(c.rows * 3 * d_model), ++seed);
+    // Los lugares de las otras posiciones tienen que quedar como estaban.
+    std::vector<float> expected_keys(size, UNTOUCHED);
+    std::vector<float> expected_values(size, UNTOUCHED);
+    cpu::store_keys_values(qkv.data(),
+                           expected_keys.data(),
+                           expected_values.data(),
+                           c.rows,
+                           c.first_pos,
+                           c.n_heads,
+                           c.head_dim,
+                           c.capacity);
+
+    const Buffer<float> device_qkv = on_device(qkv);
+    Output keys(size);
+    Output values(size);
+    gpu::store_keys_values(device_qkv.data(),
+                           keys.data(),
+                           values.data(),
+                           c.rows,
+                           c.first_pos,
+                           c.n_heads,
+                           c.head_dim,
+                           c.capacity);
+    EXPECT_TRUE(keys.fetch());
+    EXPECT_TRUE(values.fetch());
+    bool matches = true;
+    for (std::size_t i = 0; i < size; ++i) {
+      matches = same(worst_store, keys[i], expected_keys[i], 0.0) && matches;
+      matches = same(worst_store, values[i], expected_values[i], 0.0) && matches;
+    }
+    EXPECT_TRUE(matches);
+  }
+}
+
+struct AttentionCase {
+  int rows;
+  int first_pos;
+  int n_heads;
+  int head_dim;
+  int window;
+};
+
+// Cuanto puede apartarse la salida de la consulta `r`, cabeza `h`, columna `j`
+// de la que calcula la CPU. Los puntajes son productos escalares de head_dim
+// terminos, con FMA en la GPU: difieren a lo sumo `score`. La resta del maximo
+// suma otro tanto y el redondeo de la resta, que no pasa de `score`. La
+// exponencial convierte esa diferencia en un error relativo; 8 redondeos dejan
+// lugar a expf, que tiene hasta 2 ulp de error en la GPU y 1 en la CPU. Dividir
+// por el total, que es una suma de las mismas exponenciales, lo duplica, y la
+// mezcla agrega los redondeos de otra suma.
+double attention_tolerance(const AttentionCase& c,
+                           const std::vector<float>& queries,
+                           const std::vector<float>& keys,
+                           const std::vector<float>& values,
+                           int capacity,
+                           int r,
+                           int h,
+                           int j) {
+  const int d_model = c.n_heads * c.head_dim;
+  const int pos = c.first_pos + r;
+  const int first_key = c.window > 0 ? std::max(0, pos - c.window + 1) : 0;
+  const double scale = 1.0 / std::sqrt(static_cast<double>(c.head_dim));
+  const float* query = queries.data() + r * 3 * d_model + h * c.head_dim;
+  std::vector<double> scores;
+  double magnitude = 0.0;
+  for (int k = first_key; k <= pos; ++k) {
+    const float* key = keys.data() + (h * capacity + k) * c.head_dim;
+    double dot = 0.0;
+    double absolute = 0.0;
+    for (int i = 0; i < c.head_dim; ++i) {
+      const double product = static_cast<double>(query[i]) * static_cast<double>(key[i]);
+      dot += product;
+      absolute += std::fabs(product);
+    }
+    scores.push_back(dot * scale);
+    magnitude = std::max(magnitude, absolute * scale);
+  }
+  const double highest = *std::max_element(scores.begin(), scores.end());
+  double total = 0.0;
+  double mixed = 0.0;
+  for (int k = first_key; k <= pos; ++k) {
+    const double weight = std::exp(scores[static_cast<std::size_t>(k - first_key)] - highest);
+    total += weight;
+    mixed += weight * std::fabs(static_cast<double>(
+                          values[static_cast<std::size_t>((h * capacity + k) * c.head_dim + j)]));
+  }
+  const int attended = pos - first_key + 1;
+  const double score = 2.0 * accumulated(c.head_dim + 1) * magnitude;
+  const double exponential = 4.0 * score + 8.0 * ROUNDING;
+  return (2.0 * exponential + 4.0 * accumulated(attended + 1)) * mixed / total;
+}
+
+void test_attention() {
+  const AttentionCase cases[] = {
+      {1, 0, 1, 4, 0},    // una sola clave
+      {1, 9, 4, 8, 0},    // un paso de decode
+      {7, 3, 3, 5, 0},    // un tramo que sigue a otro
+      {20, 0, 4, 8, 0},   // un prompt: pasa de un bloque en los tres kernels
+      {20, 0, 4, 8, 3},   // con ventana
+      {5, 20, 2, 16, 6},  // la ventana empieza despues de la clave 0
+      {1, 30, 2, 8, 64},  // la ventana es mas larga que la secuencia
+      {70, 0, 4, 2, 0},   // 280 pares de consulta y cabeza: dos bloques de softmax
+  };
+  std::uint32_t seed = 8000;
+  for (const AttentionCase& c : cases) {
+    const int d_model = c.n_heads * c.head_dim;
+    // Dos lugares mas que las claves que hay: el paso entre cabezas es la
+    // capacidad y no la cantidad de claves.
+    const int capacity = c.first_pos + c.rows + 2;
+    const std::size_t cache = static_cast<std::size_t>(capacity * d_model);
+    const std::size_t size = static_cast<std::size_t>(c.rows * d_model);
+    std::vector<float> queries =
+        pseudo_random(static_cast<std::size_t>(c.rows * 3 * d_model), ++seed);
+    for (float& query : queries) {
+      query *= 4.f;  // puntajes repartidos: que el softmax no salga parejo
+    }
+    const std::vector<float> keys = pseudo_random(cache, ++seed);
+    const std::vector<float> values = pseudo_random(cache, ++seed);
+    std::vector<float> expected(size);
+    cpu::attention(queries.data(),
+                   3 * d_model,
+                   keys.data(),
+                   values.data(),
+                   expected.data(),
+                   c.rows,
+                   c.first_pos,
+                   c.n_heads,
+                   c.head_dim,
+                   capacity,
+                   c.window);
+
+    const Buffer<float> device_queries = on_device(queries);
+    const Buffer<float> device_keys = on_device(keys);
+    const Buffer<float> device_values = on_device(values);
+    // La matriz de puntajes empieza con NaN: si un kernel leyera el lugar de
+    // una clave que la consulta no atiende, la salida seria NaN.
+    Output scores(std::vector<float>(gpu::attention_scores_size(c.rows, c.first_pos, c.n_heads),
+                                     std::numeric_limits<float>::quiet_NaN()));
+    Output out(size);
+    gpu::attention(device_queries.data(),
+                   3 * d_model,
+                   device_keys.data(),
+                   device_values.data(),
+                   scores.data(),
+                   out.data(),
+                   c.rows,
+                   c.first_pos,
+                   c.n_heads,
+                   c.head_dim,
+                   capacity,
+                   c.window);
+    EXPECT_TRUE(scores.fetch());
+    EXPECT_TRUE(out.fetch());
+    bool matches = true;
+    for (int r = 0; r < c.rows; ++r) {
+      for (int h = 0; h < c.n_heads; ++h) {
+        for (int j = 0; j < c.head_dim; ++j) {
+          const std::size_t index = static_cast<std::size_t>(r * d_model + h * c.head_dim + j);
+          const double tolerance = attention_tolerance(c, queries, keys, values, capacity, r, h, j);
+          matches = same(worst_attention, out[index], expected[index], tolerance) && matches;
+        }
+      }
+    }
+    EXPECT_TRUE(matches);
+
+    // Lo que quedo en la matriz: las partes de cada consulta suman 1 sobre las
+    // claves que atiende, y los lugares de las demas siguen sin tocar.
+    const int columns = c.first_pos + c.rows;
+    bool parts_are_right = true;
+    for (int pair = 0; pair < c.rows * c.n_heads; ++pair) {
+      const int pos = c.first_pos + pair / c.n_heads;
+      const int first_key = c.window > 0 ? std::max(0, pos - c.window + 1) : 0;
+      double sum = 0.0;
+      for (int k = 0; k < columns; ++k) {
+        const float part = scores[static_cast<std::size_t>(pair * columns + k)];
+        if (k >= first_key && k <= pos) {
+          sum += static_cast<double>(part);
+        } else {
+          parts_are_right = parts_are_right && std::isnan(part);
+        }
+      }
+      parts_are_right = parts_are_right && std::fabs(sum - 1.0) <= 1e-5;
+    }
+    EXPECT_TRUE(parts_are_right);
+  }
+}
+
+// Puntajes tan grandes que su exponencial desborda si no se resta el maximo.
+void test_attention_with_large_scores() {
+  const std::vector<float> queries = {1000.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+  const std::vector<float> keys = {1.f, 0.f, 2.f, 0.f};
+  const std::vector<float> values = {5.f, 6.f, 1.f, 2.f};
+  const Buffer<float> device_queries = on_device(queries);
+  const Buffer<float> device_keys = on_device(keys);
+  const Buffer<float> device_values = on_device(values);
+  Output scores(gpu::attention_scores_size(1, 1, 1));
+  Output out(2);
+  gpu::attention(device_queries.data(),
+                 6,
+                 device_keys.data(),
+                 device_values.data(),
+                 scores.data(),
+                 out.data(),
+                 1,
+                 1,
+                 1,
+                 2,
+                 2,
+                 0);
+  EXPECT_TRUE(out.fetch());
+  EXPECT_TRUE(out[0] == 1.f && out[1] == 2.f);
+}
+
 // Sin filas o sin valores no hay nada que lanzar, y no es un error.
 void test_nothing_to_do() {
   gpu::embed(nullptr, 0, nullptr, nullptr, nullptr, 0, 16);
@@ -424,6 +657,8 @@ void test_nothing_to_do() {
   gpu::gelu(nullptr, nullptr, 0);
   gpu::add(nullptr, nullptr, 0);
   gpu::causal_conv(nullptr, nullptr, nullptr, nullptr, nullptr, 0, 16, 4);
+  gpu::store_keys_values(nullptr, nullptr, nullptr, 0, 0, 4, 8, 16);
+  gpu::attention(nullptr, 96, nullptr, nullptr, nullptr, nullptr, 0, 0, 4, 8, 16, 0);
   EXPECT_TRUE(cudaGetLastError() == cudaSuccess);
 }
 
@@ -465,6 +700,9 @@ int main() {
   test_gelu();
   test_add();
   test_causal_conv();
+  test_store_keys_values();
+  test_attention();
+  test_attention_with_large_scores();
   test_nothing_to_do();
   test_too_many_threads();
 
@@ -474,7 +712,9 @@ int main() {
                              &worst_linear,
                              &worst_gelu,
                              &worst_add,
-                             &worst_causal_conv}) {
+                             &worst_causal_conv,
+                             &worst_store,
+                             &worst_attention}) {
     print_worst(*worst);
   }
   return test::finish("gpu_kernels_test");

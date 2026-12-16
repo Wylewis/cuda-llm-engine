@@ -196,3 +196,39 @@ for csv in results/*/gpu_kernels.csv; do
     --title "Tiempo de un kernel tras 2 s de reposo de la GPU, según cuánto dura cada corrida de lanzamientos seguidos" \
     --xlabel "duración mínima de cada corrida, en ms"
 done
+
+for csv in results/*/gpu_attention.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  threads=$(grep -m 1 ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/')
+  shape="d_model=1024 window=0"
+  plot "$csv" --x tokens --out "$dir/gpu_attention.png" \
+    --series "cpu_seq $shape,cpu_mt $shape threads=$threads,gpu_naive $shape,gpu_naive_e2e $shape" \
+    --title "Tiempo de la atención completa con d_model 1024 y 16 cabezas, en CPU y en su primera versión de GPU" \
+    --xlabel "posiciones de la secuencia"
+  series="cpu_mt $shape threads=$threads,cpu_mt d_model=1024 window=128 threads=$threads"
+  plot "$csv" --x tokens --out "$dir/gpu_attention_window.png" \
+    --series "$series,gpu_naive $shape,gpu_naive d_model=1024 window=128" \
+    --title "Tiempo de la atención completa y con ventana de 128, en CPU y en GPU" \
+    --xlabel "posiciones de la secuencia"
+  plot "$csv" --x tokens --out "$dir/gpu_attention_parts.png" \
+    --series "gpu_naive_scores $shape,gpu_naive_softmax $shape,gpu_naive_mix $shape" \
+    --title "Tiempo de cada uno de los tres kernels de la atención en la GPU, con d_model 1024" \
+    --xlabel "posiciones de la secuencia"
+done
+
+for csv in results/*/gpu_prefill.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  # La mayor cantidad de hilos que se midio en esa maquina.
+  threads=$(grep ',cpu_mt,' "$csv" | sed 's/.*threads=\([0-9]*\).*/\1/' | sort -n | tail -n 1)
+  plot "$csv" --x tokens --series "cpu_seq,cpu_opt,cpu_mt threads=$threads,gpu_naive" \
+    --title "Tiempo hasta el primer token según el largo del prompt, en CPU y en la primera versión de GPU" \
+    --xlabel "tokens del prompt"
+  series="gpu_naive_op op=linear_qkv,gpu_naive_op op=linear_proj,gpu_naive_op op=linear_fc1"
+  series="$series,gpu_naive_op op=linear_fc2,gpu_naive_op op=layer_norm"
+  series="$series,gpu_naive_op op=attention_scores,gpu_naive_op op=attention_softmax"
+  plot "$csv" --x tokens --series "$series" --out "$dir/gpu_prefill_ops.png" \
+    --title "En qué se va el prefill en la GPU: tiempo de las operaciones más largas, sumando las 6 capas" \
+    --xlabel "tokens del prompt"
+done

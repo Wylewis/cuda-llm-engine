@@ -5,16 +5,15 @@
 // third_party/reference/model.py y tiene que dar sus mismas salidas. Corre en
 // un hilo o reparte cada operacion entre varios.
 
-#include <cstdint>
+#include <cstddef>
 #include <memory>
 #include <vector>
 
+#include "src/engine/sequence.h"
 #include "src/engine/thread_pool.h"
 #include "src/engine/weights.h"
 
 namespace engine {
-
-using Token = std::uint16_t;
 
 // Lo que una secuencia guarda entre un paso y el siguiente.
 struct Cache {
