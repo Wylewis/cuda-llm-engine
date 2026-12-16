@@ -3317,3 +3317,147 @@ ocupada de la tarjeta antes y después de cada benchmark, y repite el que coinci
 
 - La capa lineal optimizada, que también tiene que servir con una sola fila.
 - Varias secuencias en un mismo paso.
+
+## 14. La capa lineal en la GPU, un paso de optimización por vez
+
+- **Fecha:** 2026-12-16
+- **Benchmarks:** `gpu_linear_bench`, `gpu_prefill_bench` y `gpu_decode_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_linear.csv`](../results/rtx3060ti/gpu_linear.csv),
+  [`gpu_prefill_linear.csv`](../results/rtx3060ti/gpu_prefill_linear.csv) y
+  [`gpu_decode_linear.csv`](../results/rtx3060ti/gpu_decode_linear.csv), en `results/rtx3060ti/`
+- **Figuras:** [`gpu_linear_fc1.png`](../results/rtx3060ti/gpu_linear_fc1.png),
+  [`gpu_linear_big.png`](../results/rtx3060ti/gpu_linear_big.png) y
+  [`gpu_prefill_linear.png`](../results/rtx3060ti/gpu_prefill_linear.png)
+
+### Pregunta
+
+La capa lineal es el 77 % del prefill y el 70 % del paso de decode, y rinde menos del 1 % de lo
+nominal de la tarjeta. ¿Cuánto aporta cada paso al optimizarla? ¿Conviene el mismo kernel con
+una fila y con 256? ¿Cuánto gana el motor entero?
+
+### Qué esperaba
+
+Escrito antes de ejecutar los kernels nuevos en la GPU. Los pasos:
+
+1. **`warp`:** un warp por salida. Los 32 hilos leen 32 pesos seguidos y al final juntan sus
+   sumas. Ataca dos cosas: las lecturas separadas y los productos en serie.
+2. **`tiled`:** un bloque por cuadrado de 16 filas por 16 salidas, con sus tramos de entrada y de
+   pesos en la memoria compartida. Cada valor leído de la global se usa 16 veces.
+3. **`registers`:** lo mismo con 4 × 4 salidas por hilo, en registros. El bloque cubre 64 × 64,
+   cada lectura global se usa 64 veces y cada lectura de la compartida, 4.
+
+Lo que espero, con 14,3 ps por producto en la primera versión:
+
+- **Con una fila,** `warp` deja a `fc1` y `proj` en lo que cuesta lanzar, entre 8 y 11 µs contra
+  37, y a `fc2` entre 8 y 12 contra 141. `tiled` y `registers`, entre 15 y 50: sus hilos siguen
+  haciendo los productos en serie.
+- **Con 256 filas,** `warp` entre 2 y 5 ps por producto, como la mezcla de la atención: de 3 a 7
+  veces más rápido. `tiled`, entre 1 y 3. `registers`, entre 0,3 y 1: de 2 a 6,7 TFLOP/s, entre
+  el 12 y el 40 % de lo nominal. `fc1` pasaría de 957 a entre 25 y 70 µs.
+- **El cruce** entre `warp` y `registers`, entre 4 y 32 filas.
+- **En la capa de 1 024 a 4 096,** cuyos pesos son 16 MB y no entran en la caché de la tarjeta,
+  la primera versión empeora y `registers` no, porque lee 64 veces menos.
+- **Prefill de 256 tokens:** las lineales pasan de 17,4 ms a entre 0,5 y 1,5, y el total de 22,5 a
+  entre 5,5 y 7. Pasarían a mandar el LayerNorm, 3,1 ms, y la atención, 1,9.
+- **Paso de decode:** las lineales pasan de 1,64 ms a unos 0,25, y el total de 2,2 a 2,5 ms a
+  entre 0,85 y 1,2: le ganaría por primera vez a la CPU, que tarda de 1,3 a 1,8.
+- **Los resultados:** los mismos tokens que PyTorch. El error no tiene por qué crecer; sumar en
+  32 partes suele redondear mejor que en fila.
+
+### Cómo se midió
+
+`gpu_linear_bench` mide cada kernel solo, con las capas del modelo entrenado y con la más grande de
+los modelos del enunciado, de 1 024 a 4 096, con pesos al azar. El motor entero, con la capa lineal en
+su primera versión (`gpu_naive`) y optimizada (`gpu_opt`), en la misma corrida; lo demás no cambia.
+Mediana de 20 corridas, dos corridas completas, se versiona la segunda. Las salidas se comparan con
+las de la CPU en la misma corrida.
+
+Entre medir los kernels y medir el motor cambié una cosa: con qué criterio elige el motor entre
+`warp` y `registers`. Está en «Lo que salió mal».
+
+### Resultado
+
+| Capa | Filas | Primera versión | `warp` | `tiled` | `registers` | Veces | GFLOP/s de la mejor |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 a 1 024 | 1 | 37,0 µs | 7,51 µs | 24,5 µs | 46,2 µs | 4,9 | 70 |
+| 256 a 1 024 | 16 | 72,2 µs | 16,2 µs | 25,8 µs | 47,8 µs | 4,5 | 519 |
+| 256 a 1 024 | 64 | 248 µs | 56,4 µs | 71,5 µs | 49,9 µs | 5,0 | 673 |
+| 256 a 1 024 | 256 | 958 µs | 222 µs | 263 µs | 86,5 µs | 11,1 | 1 552 |
+| 1 024 a 256 | 1 | 143 µs | 7,55 µs | 58,4 µs | 179 µs | 18,9 | 69 |
+| 1 024 a 256 | 64 | 282 µs | 56,6 µs | 89,1 µs | 188 µs | 5,0 | 593 |
+| 1 024 a 256 | 256 | 989 µs | 220 µs | 278 µs | 190 µs | 5,2 | 707 |
+| 256 a 256 | 1 | 37,4 µs | 7,53 µs | 16,9 µs | 46,9 µs | 5,0 | 17 |
+| 256 a 256 | 64 | 72,5 µs | 15,6 µs | 25,6 µs | 49,8 µs | 4,7 | 538 |
+| 256 a 256 | 256 | 247 µs | 53,8 µs | 72,5 µs | 50,2 µs | 4,9 | 668 |
+| 1 024 a 4 096 | 1 | 143 µs | 42,9 µs | 283 µs | 327 µs | 3,3 | 196 |
+| 1 024 a 4 096 | 64 | 8,29 ms | 2,53 ms | 1,09 ms | 344 µs | 24,1 | 1 561 |
+| 1 024 a 4 096 | 2 048 | 399 ms | 80,9 ms | 37,8 ms | 9,84 ms | 40,5 | 1 746 |
+
+![Tiempo en la GPU de la capa lineal de 256 a 1024, con cada paso de optimización](../results/rtx3060ti/gpu_linear_fc1.png)
+
+![Tiempo en la GPU de la capa lineal de 1024 a 4096, con cada paso de optimización](../results/rtx3060ti/gpu_linear_big.png)
+
+El prefill del motor entero:
+
+| Tokens | Mejor CPU | Primera versión | Lineal optimizada | Veces | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 1,25 ms | 2,22 ms | 1,06 ms | 2,09 | 1,18 |
+| 8 | 3,56 ms | 2,38 ms | 1,13 ms | 2,10 | 3,14 |
+| 32 | 10,7 ms | 3,84 ms | 1,75 ms | 2,19 | 6,13 |
+| 64 | 14,8 ms | 6,42 ms | 2,47 ms | 2,59 | 5,98 |
+| 128 | 21,9 ms | 11,9 ms | 3,95 ms | 3,02 | 5,54 |
+| 256 | 33,5 ms | 22,4 ms | 7,62 ms | 2,95 | 4,40 |
+
+![Tiempo hasta el primer token con la capa lineal de GPU en su primera versión y optimizada](../results/rtx3060ti/gpu_prefill_linear.png)
+
+Y el paso de decode:
+
+| Contexto | CPU, un hilo | Primera versión | Lineal optimizada | Contra la CPU |
+|---:|---:|---:|---:|---:|
+| 1 | 1,45 ms | 2,24 ms | 1,15 ms | 1,26 |
+| 64 | 1,55 ms | 2,34 ms | 1,15 ms | 1,35 |
+| 255 | 1,92 ms | 2,48 ms | 1,21 ms | 1,58 |
+
+El motor sigue dando los 351 tokens de PyTorch, con un error de 1,4 · 10⁻⁵ contra los logits de la CPU,
+el mismo que antes. `compute-sanitizer`, sin errores.
+
+**Lo que salió mal.**
+
+- **La emulación aceptó código que `nvcc` no compila.** `warpSize` es una constante en la emulación y
+  una variable en CUDA 12.1. Ahora los kernels usan una constante propia.
+- **Elegir el kernel por la cantidad de filas era un error.** Puse el límite en 16 filas y con 16
+  tokens el prefill salió más lento que la primera versión, 3,04 ms contra 2,95. Lo que decide es
+  cuántas salidas hay en total: `registers` necesita muchos cuadrados de 64 × 64 para ocupar la
+  tarjeta. Con el límite en 55 000 salidas el mismo prefill tarda 1,28 ms, y en los 32 casos medidos
+  la regla elige la más rápida salvo en uno, donde pierde 14 %.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| `warp` con una fila | de 8 a 12 µs | 7,5 µs en las tres capas del modelo: lo que cuesta lanzarlo |
+| `tiled` y `registers` con una fila | de 15 a 50 µs | de 17 a 58 y de 46 a 179 |
+| 256 filas, por producto | `warp` de 2 a 5 ps, `tiled` de 1 a 3, `registers` de 0,3 a 1 | 3,3, 3,9 y 1,3 en `fc1` |
+| `fc1` con 256 filas | de 957 a entre 25 y 70 µs | 86,5 µs, 11 veces |
+| Cruce entre `warp` y `registers` | entre 4 y 32 filas | depende de las salidas: 64 filas en `fc1`, 256 en `proj` y 16 en la grande |
+| La capa grande con 2 048 filas | la primera empeora y `registers` no | de 14 a 46 ps por producto; `registers`, 1,15: 40 veces |
+| Prefill de 256 tokens | de 5,5 a 7 ms | 7,62 ms, 2,95 veces |
+| Paso de decode | de 0,85 a 1,2 ms | de 1,09 a 1,22 |
+
+- **Con una fila alcanza con repartir la suma.** `fc2` pasa de 143 a 7,5 µs, 19 veces, sin memoria
+  compartida. Con eso la GPU le gana por primera vez a la CPU en el decode, de 1,3 a 1,6 veces.
+- **Con muchas filas lo que vale es volver a usar lo que se lee.** En la capa grande `registers` llega a
+  1 750 GFLOP/s, 11 % de lo nominal, contra 43 de la primera versión.
+- **`tiled` no gana en casi ningún caso.** Es un paso intermedio: trae los datos a la memoria compartida
+  pero cada hilo los usa una sola vez, y sale más caro que leerlos bien de la global, que es `warp`.
+- **`registers` no rinde en las capas del modelo entrenado.** `fc2` con 256 filas son 16 bloques para 38
+  multiprocesadores, y cada bloque hace 32 tandas de traer y calcular, una tras otra: 190 µs aunque
+  haya una fila o 256.
+- **Ahora manda otra cosa.** En el prefill de 256 las lineales pasan de 17,4 a 2,6 ms y del 77 % al 33;
+  el LayerNorm es el 39 % y la atención el 24. En el decode, el LayerNorm y lanzar kernels.
+
+### Siguiente
+
+- El LayerNorm con un warp por fila, la atención sin su matriz de puntajes y menos lanzamientos.
+- Si la capa lineal vuelve a pesar: cuadrados más chicos para las capas de 256 salidas.

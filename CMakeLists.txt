@@ -101,13 +101,16 @@ endfunction()
 mark_gpu_sources(
   src/engine/gpu_engine.cu
   src/engine/gpu_kernels.cu
+  src/engine/gpu_opt_kernels.cu
   tests/toolchain_test.cu
   tests/gpu_buffer_test.cu
   tests/gpu_kernels_test.cu
+  tests/gpu_opt_kernels_test.cu
   tests/gpu_engine_test.cu
   tests/gpu_reference_test.cu
   bench/launch_overhead_bench.cu
   bench/gpu_kernels_bench.cu
+  bench/gpu_linear_bench.cu
   bench/gpu_attention_bench.cu
   bench/gpu_prefill_bench.cu
   bench/gpu_decode_bench.cu)
@@ -128,6 +131,7 @@ configure_engine_target(engine)
 # emulacion, y se construyen y se prueban igual.
 add_library(engine_gpu STATIC
   src/engine/gpu_kernels.cu
+  src/engine/gpu_opt_kernels.cu
   src/engine/gpu_engine.cu)
 configure_engine_target(engine_gpu)
 target_link_libraries(engine_gpu PUBLIC engine)
@@ -136,6 +140,7 @@ add_engine_test(toolchain_test tests/toolchain_test.cu)
 add_engine_test(gpu_buffer_test tests/gpu_buffer_test.cu)
 foreach(name
     gpu_kernels_test
+    gpu_opt_kernels_test
     gpu_engine_test
     gpu_reference_test)
   add_engine_test(${name} tests/${name}.cu)
@@ -170,6 +175,7 @@ add_test(NAME generate_cli_test
 add_engine_bench(launch_overhead_bench bench/launch_overhead_bench.cu)
 foreach(name
     gpu_kernels_bench
+    gpu_linear_bench
     gpu_attention_bench
     gpu_prefill_bench
     gpu_decode_bench)

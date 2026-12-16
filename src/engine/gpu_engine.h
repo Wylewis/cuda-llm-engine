@@ -45,13 +45,33 @@ class GpuCache {
   std::unique_ptr<Impl> impl_;
 };
 
+// Que operaciones usan su version optimizada (gpu_opt_kernels.h) y cuales la
+// primera (gpu_kernels.h). Los resultados son los mismos salvo redondeo. Se
+// eligen por separado para medir cuanto aporta cada una.
+struct GpuKernels {
+  bool linear = true;
+
+  // Todas en su primera version.
+  static GpuKernels naive() {
+    return {false};
+  }
+
+  // Si las cuentas de una posicion son las mismas, en el mismo orden, sin
+  // importar cuantas entren juntas. Es asi en la primera version; las
+  // optimizadas eligen otro kernel, o reparten la suma de otra forma, segun el
+  // tamano.
+  bool same_bits() const {
+    return !linear;
+  }
+};
+
 // Usa siempre la misma memoria de trabajo, asi que solo lo puede llamar un
 // hilo a la vez: el dueno de la GPU.
 class GpuEngine {
  public:
   // Copia los pesos a la GPU y reserva lugar para una secuencia tan larga como
   // el contexto. `weights` puede destruirse despues.
-  explicit GpuEngine(const Weights& weights);
+  explicit GpuEngine(const Weights& weights, GpuKernels kernels = {});
   ~GpuEngine();
   GpuEngine(const GpuEngine&) = delete;
   GpuEngine& operator=(const GpuEngine&) = delete;

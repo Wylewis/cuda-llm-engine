@@ -23,9 +23,12 @@
 
 namespace {
 
-// La emulacion tarda segundos por cada secuencia larga del modelo entrenado:
-// ahi se prueban solo las secuencias de hasta 40 tokens. Con nvcc, todas.
-constexpr int MAX_TOKENS = BY_BACKEND(1 << 30, 40);
+// La emulacion tarda segundos por cada secuencia larga del modelo entrenado, y
+// mucho mas con los kernels optimizados, que sincronizan sus hilos: ahi se
+// prueban solo las secuencias cortas. Con nvcc, todas.
+int max_tokens(bool same_bits) {
+  return BY_BACKEND(1 << 30, same_bits ? 40 : 2);
+}
 
 struct Totals {
   int entries = 0;
@@ -36,13 +39,17 @@ struct Totals {
   float relative = 0.f;
 };
 
-void check_entry(engine::GpuEngine& engine, const test::Json& entry, Totals& totals) {
+void check_entry(engine::GpuEngine& engine,
+                 bool same_bits,
+                 const test::Json& entry,
+                 Totals& totals) {
   const std::vector<engine::Token> prompt = test::tokens_of(entry.at("prompt"));
   const std::vector<engine::Token> greedy = test::tokens_of(entry.at("greedy"));
   const test::Json& expected_logits = entry.at("last_logits");
   const int count = static_cast<int>(prompt.size());
   const int vocab_size = engine.config().vocab_size;
-  if (count > MAX_TOKENS) {
+  const int limit = max_tokens(same_bits);
+  if (count > limit) {
     ++totals.skipped;
     return;
   }
@@ -50,7 +57,7 @@ void check_entry(engine::GpuEngine& engine, const test::Json& entry, Totals& tot
   // El ultimo token generado no entra: nadie pregunta que viene despues.
   std::vector<engine::Token> sequence = prompt;
   sequence.insert(sequence.end(), greedy.begin(), greedy.end() - 1);
-  sequence.resize(std::min(sequence.size(), static_cast<std::size_t>(MAX_TOKENS)));
+  sequence.resize(std::min(sequence.size(), static_cast<std::size_t>(limit)));
   const int length = static_cast<int>(sequence.size());
   const std::vector<float> logits = engine.forward(sequence.data(), length);
 
@@ -70,10 +77,15 @@ void check_entry(engine::GpuEngine& engine, const test::Json& entry, Totals& tot
   EXPECT_TRUE(worst <= test::RELATIVE_TOLERANCE * largest);
 
   // El prefill del prompt solo, que es lo que usa el motor, da esos mismos
-  // logits: las posiciones de despues no cambian las de antes.
+  // logits: las posiciones de despues no cambian las de antes. Con los
+  // kernels optimizados, salvo redondeo.
   engine::GpuCache cache = engine.new_cache();
   const std::vector<float> prefill = engine.prefill(prompt.data(), count, cache);
-  EXPECT_TRUE(std::equal(prefill.begin(), prefill.end(), last));
+  float apart = 0.f;
+  for (int i = 0; i < vocab_size; ++i) {
+    apart = std::max(apart, std::fabs(prefill[static_cast<std::size_t>(i)] - last[i]));
+  }
+  EXPECT_TRUE(apart <= (same_bits ? 0.f : test::RELATIVE_TOLERANCE * largest));
 
   const int compared = length - count + 1;
   int equal = 0;
@@ -115,24 +127,28 @@ void check_model(const std::string& model) {
               config.context,
               config.conv_width,
               config.window);
-  std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
-  engine::GpuEngine engine(weights);
-  Totals totals;
-  for (const test::Json& entry : reference.at("entries").items) {
-    check_entry(engine, entry, totals);
+  for (const engine::GpuKernels kernels : {engine::GpuKernels::naive(), engine::GpuKernels{}}) {
+    std::printf(" %s\n", kernels.same_bits() ? "primera version" : "kernels optimizados");
+    std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
+    engine::GpuEngine engine(weights, kernels);
+    Totals totals;
+    for (const test::Json& entry : reference.at("entries").items) {
+      check_entry(engine, kernels.same_bits(), entry, totals);
+    }
+    EXPECT_TRUE(totals.entries > 0);
+    std::printf("  peor: %.2e absoluto y %.2e relativo; %d de %d tokens iguales en %d prompts",
+                static_cast<double>(totals.absolute),
+                static_cast<double>(totals.relative),
+                totals.equal,
+                totals.tokens,
+                totals.entries);
+    if (totals.skipped > 0) {
+      std::printf("; %d mas largos que %d tokens, sin probar en la emulacion",
+                  totals.skipped,
+                  max_tokens(kernels.same_bits()));
+    }
+    std::printf("\n");
   }
-  EXPECT_TRUE(totals.entries > 0);
-  std::printf("  peor: %.2e absoluto y %.2e relativo; %d de %d tokens iguales en %d prompts",
-              static_cast<double>(totals.absolute),
-              static_cast<double>(totals.relative),
-              totals.equal,
-              totals.tokens,
-              totals.entries);
-  if (totals.skipped > 0) {
-    std::printf(
-        "; %d mas largos que %d tokens, sin probar en la emulacion", totals.skipped, MAX_TOKENS);
-  }
-  std::printf("\n");
 }
 
 }

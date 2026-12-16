@@ -8,6 +8,7 @@
 #include "src/engine/cpu_kernels.h"
 #include "src/engine/gpu_buffer.h"
 #include "src/engine/gpu_kernels.h"
+#include "src/engine/gpu_opt_kernels.h"
 
 namespace engine {
 
@@ -166,6 +167,7 @@ void GpuCache::rewind(int pos) {
 
 struct GpuEngine::Impl {
   Config config;
+  GpuKernels kernels;
 
   Buffer<float> tok_emb;
   Buffer<float> pos_emb;
@@ -190,7 +192,8 @@ struct GpuEngine::Impl {
   Buffer<float> hidden;
   Buffer<float> logits;
 
-  explicit Impl(const Weights& weights) : config(weights.config()), scratch(config) {
+  Impl(const Weights& weights, GpuKernels kernels)
+      : config(weights.config()), kernels(kernels), scratch(config) {
     const std::size_t d = static_cast<std::size_t>(config.d_model);
     const std::size_t context = static_cast<std::size_t>(config.context);
     const std::size_t vocab = static_cast<std::size_t>(config.vocab_size);
@@ -226,6 +229,7 @@ struct GpuEngine::Impl {
         clock->mark(op);
       }
     };
+    const auto linear = kernels.linear ? gpu::opt::linear : gpu::linear;
     const int d = config.d_model;
     const int first_pos = cache.pos;
     const std::size_t cells = static_cast<std::size_t>(count) * d;
@@ -263,13 +267,13 @@ struct GpuEngine::Impl {
       gpu::layer_norm(
           x.data(), layer.ln2_weight.data(), layer.ln2_bias.data(), normed.data(), count, d);
       done("layer_norm");
-      gpu::linear(normed.data(),
-                  layer.qkv_weight.data(),
-                  layer.qkv_bias.data(),
-                  qkv.data(),
-                  count,
-                  d,
-                  3 * d);
+      linear(normed.data(),
+             layer.qkv_weight.data(),
+             layer.qkv_bias.data(),
+             qkv.data(),
+             count,
+             d,
+             3 * d);
       done("linear_qkv");
       gpu::store_keys_values(qkv.data(),
                              keys,
@@ -303,13 +307,13 @@ struct GpuEngine::Impl {
                          config.context,
                          config.window);
       done("attention_mix");
-      gpu::linear(mixed.data(),
-                  layer.proj_weight.data(),
-                  layer.proj_bias.data(),
-                  branch.data(),
-                  count,
-                  d,
-                  d);
+      linear(mixed.data(),
+             layer.proj_weight.data(),
+             layer.proj_bias.data(),
+             branch.data(),
+             count,
+             d,
+             d);
       done("linear_proj");
       gpu::add(x.data(), branch.data(), cells);
       done("add");
@@ -317,23 +321,23 @@ struct GpuEngine::Impl {
       gpu::layer_norm(
           x.data(), layer.ln3_weight.data(), layer.ln3_bias.data(), normed.data(), count, d);
       done("layer_norm");
-      gpu::linear(normed.data(),
-                  layer.fc1_weight.data(),
-                  layer.fc1_bias.data(),
-                  hidden.data(),
-                  count,
-                  d,
-                  4 * d);
+      linear(normed.data(),
+             layer.fc1_weight.data(),
+             layer.fc1_bias.data(),
+             hidden.data(),
+             count,
+             d,
+             4 * d);
       done("linear_fc1");
       gpu::gelu(hidden.data(), hidden.data(), 4 * cells);
       done("gelu");
-      gpu::linear(hidden.data(),
-                  layer.fc2_weight.data(),
-                  layer.fc2_bias.data(),
-                  branch.data(),
-                  count,
-                  4 * d,
-                  d);
+      linear(hidden.data(),
+             layer.fc2_weight.data(),
+             layer.fc2_bias.data(),
+             branch.data(),
+             count,
+             4 * d,
+             d);
       done("linear_fc2");
       gpu::add(x.data(), branch.data(), cells);
       done("add");
@@ -346,7 +350,7 @@ struct GpuEngine::Impl {
     const float* last = x.data() + static_cast<std::size_t>(count - rows) * d;
     gpu::layer_norm(last, ln_f_weight.data(), ln_f_bias.data(), normed.data(), rows, d);
     done("layer_norm");
-    gpu::linear(normed.data(), tok_emb.data(), nullptr, logits.data(), rows, d, config.vocab_size);
+    linear(normed.data(), tok_emb.data(), nullptr, logits.data(), rows, d, config.vocab_size);
     done("linear_logits");
     std::vector<float> result(static_cast<std::size_t>(rows) * config.vocab_size);
     logits.download(result.data(), result.size());
@@ -355,7 +359,8 @@ struct GpuEngine::Impl {
   }
 };
 
-GpuEngine::GpuEngine(const Weights& weights) : impl_(std::make_unique<Impl>(weights)) {
+GpuEngine::GpuEngine(const Weights& weights, GpuKernels kernels)
+    : impl_(std::make_unique<Impl>(weights, kernels)) {
 }
 
 GpuEngine::~GpuEngine() = default;

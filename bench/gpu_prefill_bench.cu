@@ -29,6 +29,7 @@ struct Row {
   double mt_us = 0.0;  // con la cantidad de hilos que mejor anduvo
   int mt_threads = 1;
   double gpu_us = 0.0;
+  double gpu_opt_us = 0.0;
   // Por operacion, sumando todas sus veces en la pasada.
   std::vector<std::pair<std::string, double>> ops;
   double profiled_us = 0.0;
@@ -43,7 +44,8 @@ int main(int argc, char** argv) {
   const engine::Weights weights = bench::load_model(options, model);
   const engine::Config& config = weights.config();
   const engine::CpuEngine reference(weights);
-  engine::GpuEngine gpu(weights);
+  engine::GpuEngine naive(weights, engine::GpuKernels::naive());
+  engine::GpuEngine optimized(weights);
 
   std::vector<int> lengths;
   for (const int length : {1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048}) {
@@ -103,33 +105,40 @@ int main(int argc, char** argv) {
       }
     }
 
-    std::vector<float> logits;
-    engine::GpuCache gpu_cache = gpu.new_cache();
-    const bench::Stats whole = bench::measure_gpu(options, [&] {
-      gpu_cache.rewind(0);
-      logits = gpu.prefill(tokens.data(), length, gpu_cache);
-    });
-    bench::check(
-        "gpu_naive " + params, logits.data(), expected.data(), expected.size(), false, accuracy);
-    report.add("gpu_naive", params, whole);
-    row.gpu_us = whole.median_us;
+    for (const bool opt : {false, true}) {
+      engine::GpuEngine& gpu = opt ? optimized : naive;
+      const std::string variant = opt ? "gpu_opt" : "gpu_naive";
+      std::vector<float> logits;
+      engine::GpuCache gpu_cache = gpu.new_cache();
+      const bench::Stats whole = bench::measure_gpu(options, [&] {
+        gpu_cache.rewind(0);
+        logits = gpu.prefill(tokens.data(), length, gpu_cache);
+      });
+      bench::check(
+          variant + " " + params, logits.data(), expected.data(), expected.size(), false, accuracy);
+      report.add(variant, params, whole);
+      (opt ? row.gpu_opt_us : row.gpu_us) = whole.median_us;
 
-    const bench::OpStats ops = bench::profile_ops(
-        options,
-        [&] {
-          gpu_cache.rewind(0);
-          gpu.prefill(tokens.data(), length, gpu_cache);
-        },
-        [&] {
-          gpu_cache.rewind(0);
-          return gpu.profile(tokens.data(), length, gpu_cache);
-        });
-    for (const auto& [op, stats] : ops) {
-      report.add("gpu_naive_op", "op=" + op + " " + params, stats);
-      if (op == "total") {
-        row.profiled_us = stats.median_us;
-      } else {
-        row.ops.emplace_back(op, stats.median_us);
+      const bench::OpStats ops = bench::profile_ops(
+          options,
+          [&] {
+            gpu_cache.rewind(0);
+            gpu.prefill(tokens.data(), length, gpu_cache);
+          },
+          [&] {
+            gpu_cache.rewind(0);
+            return gpu.profile(tokens.data(), length, gpu_cache);
+          });
+      for (const auto& [op, stats] : ops) {
+        report.add(variant + "_op", "op=" + op + " " + params, stats);
+        if (!opt) {
+          continue;  // la tabla del final es la de la version optimizada
+        }
+        if (op == "total") {
+          row.profiled_us = stats.median_us;
+        } else {
+          row.ops.emplace_back(op, stats.median_us);
+        }
       }
     }
     rows.push_back(row);
@@ -137,28 +146,32 @@ int main(int argc, char** argv) {
 
   std::printf(
       "\nmedianas en milisegundos; cpu_mt, con la cantidad de hilos que mejor anduvo\n"
-      "%8s %10s %10s %10s %6s %10s %12s %12s\n",
+      "%8s %10s %10s %10s %6s %10s %10s %10s %12s %12s\n",
       "tokens",
       "cpu_seq",
       "cpu_opt",
       "cpu_mt",
       "hilos",
       "gpu_naive",
-      "cpu_mt/gpu",
-      "gpu, us/tok");
+      "gpu_opt",
+      "naive/opt",
+      "cpu_mt/opt",
+      "opt, us/tok");
   for (const Row& row : rows) {
-    std::printf("%8d %10.3f %10.3f %10.3f %6d %10.3f %12.2f %12.1f\n",
+    std::printf("%8d %10.3f %10.3f %10.3f %6d %10.3f %10.3f %10.2f %12.2f %12.1f\n",
                 row.tokens,
                 row.seq_us / 1e3,
                 row.opt_us / 1e3,
                 row.mt_us / 1e3,
                 row.mt_threads,
                 row.gpu_us / 1e3,
-                row.mt_us / row.gpu_us,
-                row.gpu_us / row.tokens);
+                row.gpu_opt_us / 1e3,
+                row.gpu_us / row.gpu_opt_us,
+                row.mt_us / row.gpu_opt_us,
+                row.gpu_opt_us / row.tokens);
   }
 
-  std::printf("\nen que se va el prefill en la GPU: microsegundos sumando las %d capas\n%-18s",
+  std::printf("\nen que se va el prefill de gpu_opt: microsegundos sumando las %d capas\n%-18s",
               config.n_layers,
               "operacion");
   for (const Row& row : rows) {
@@ -178,7 +191,7 @@ int main(int argc, char** argv) {
   }
   std::printf("\n%-18s", "sin marcas");
   for (const Row& row : rows) {
-    std::printf(" %9.1f", row.gpu_us);
+    std::printf(" %9.1f", row.gpu_opt_us);
   }
   std::printf("\n\nmayor diferencia con los logits de la CPU: %.3g, sobre valores de hasta %.3g\n",
               accuracy.error,
