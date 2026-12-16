@@ -31,6 +31,17 @@ grep -q "^fin        limite de tokens" "$work/stats.txt" || fail "no dice por qu
 " 2 2> /dev/null)" = "$("$generate" "$model" "whole family.
 " 2 2> /dev/null)" ] || fail "con --gpu la continuacion no es la misma"
 
+# Con azar, la misma semilla da el mismo texto y otra, otro.
+random() {
+  "$generate" --temperature 1 --top-k 50 --top-p 0.95 --seed "$1" "$model" "Once upon a time" 40 2> /dev/null
+}
+[ "$(random 1)" = "$(random 1)" ] || fail "la misma semilla no da el mismo texto"
+[ "$(random 1)" != "$(random 2)" ] || fail "otra semilla da el mismo texto"
+if "$generate" --temperature -1 "$model" "hola" 2> "$work/error.txt"; then
+  fail "una temperatura negativa no dio error"
+fi
+grep -q "temperatura" "$work/error.txt" || fail "el error de la temperatura no se explica"
+
 # Sin tokens que generar devuelve el prompt.
 [ "$("$generate" "$model" "Once upon a time" 0 2> /dev/null)" = "Once upon a time" ] ||
   fail "con 0 tokens no devuelve el prompt"

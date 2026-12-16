@@ -102,16 +102,19 @@ mark_gpu_sources(
   src/engine/gpu_engine.cu
   src/engine/gpu_kernels.cu
   src/engine/gpu_opt_kernels.cu
+  src/engine/gpu_sampling.cu
   tests/toolchain_test.cu
   tests/gpu_buffer_test.cu
   tests/gpu_kernels_test.cu
   tests/gpu_opt_kernels_test.cu
+  tests/gpu_sampling_test.cu
   tests/gpu_engine_test.cu
   tests/gpu_reference_test.cu
   bench/launch_overhead_bench.cu
   bench/gpu_kernels_bench.cu
   bench/gpu_linear_bench.cu
   bench/gpu_attention_bench.cu
+  bench/gpu_sampling_bench.cu
   bench/gpu_prefill_bench.cu
   bench/gpu_decode_bench.cu)
 
@@ -123,6 +126,7 @@ add_library(engine STATIC
   src/engine/cpu_kernels.cpp
   src/engine/cpu_mt_kernels.cpp
   src/engine/cpu_engine.cpp
+  src/engine/sampling.cpp
   src/engine/sequence.cpp
   src/engine/thread_pool.cpp)
 configure_engine_target(engine)
@@ -132,6 +136,7 @@ configure_engine_target(engine)
 add_library(engine_gpu STATIC
   src/engine/gpu_kernels.cu
   src/engine/gpu_opt_kernels.cu
+  src/engine/gpu_sampling.cu
   src/engine/gpu_engine.cu)
 configure_engine_target(engine_gpu)
 target_link_libraries(engine_gpu PUBLIC engine)
@@ -141,6 +146,7 @@ add_engine_test(gpu_buffer_test tests/gpu_buffer_test.cu)
 foreach(name
     gpu_kernels_test
     gpu_opt_kernels_test
+    gpu_sampling_test
     gpu_engine_test
     gpu_reference_test)
   add_engine_test(${name} tests/${name}.cu)
@@ -155,6 +161,7 @@ foreach(name
     cpu_kernels_test
     cpu_mt_kernels_test
     cpu_engine_test
+    sampling_test
     reference_test)
   add_engine_test(${name} tests/${name}.cpp)
   target_link_libraries(${name} PRIVATE engine)
@@ -177,6 +184,7 @@ foreach(name
     gpu_kernels_bench
     gpu_linear_bench
     gpu_attention_bench
+    gpu_sampling_bench
     gpu_prefill_bench
     gpu_decode_bench)
   add_engine_bench(${name} bench/${name}.cu)

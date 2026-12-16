@@ -162,7 +162,14 @@ Continúa el texto eligiendo cada vez el token más probable:
 > happy and wanted to show her mom. Sue opened the box and found a pretty doll.
 
 Con el prompt vacío escribe un cuento desde el principio y se detiene cuando el modelo lo
-cierra.
+cierra. Para que elija al azar, con temperatura, top-k y top-p:
+
+```
+./build/generate --temperature 0.8 --top-k 50 --top-p 0.9 --seed 5 models/tinystories "Once upon a time" 60
+```
+
+La misma semilla da el mismo texto. El número al azar de cada token depende solo de la semilla y de
+su posición, así que la CPU y la GPU eligen lo mismo.
 
 La prueba de que el motor está bien es que da lo mismo que PyTorch. `reference_test` compara,
 para cada prompt de referencia, los logits de la última posición y los tokens generados:
@@ -240,6 +247,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
 | `gpu_linear_bench` | Cuánto aporta cada paso de optimización de la capa lineal en la GPU, según las filas |
 | `gpu_attention_bench` | Cuánto tarda la atención en la GPU según el largo de la secuencia, completa y con ventana |
+| `gpu_sampling_bench` | Cuánto cuesta elegir el próximo token en la CPU y en la GPU, según cuántas filas haya |
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 
@@ -258,6 +266,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
 ./build-cuda/gpu_linear_bench --csv results/<maquina>/gpu_linear.csv
 ./build-cuda/gpu_attention_bench --csv results/<maquina>/gpu_attention.csv
+./build-cuda/gpu_sampling_bench --csv results/<maquina>/gpu_sampling.csv
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
 ```
