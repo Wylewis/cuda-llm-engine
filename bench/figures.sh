@@ -333,3 +333,25 @@ for csv in results/*/gpu_bpe.csv; do
     --title "Tiempo de codificar un texto según su tamaño, en la CPU y en la GPU" \
     --xlabel "bytes del texto"
 done
+
+for csv in results/*/scale.csv; do
+  [ -e "$csv" ] || continue
+  dir=$(dirname "$csv")
+  shape="d_model=1024 layers=12 window=0"
+  # La CPU se midio en la primera tanda y la GPU se repitio dejandola enfriar.
+  both=$(mktemp)
+  head -n 1 "$csv" > "$both"
+  grep '_cpu_' "$dir/scale_first.csv" >> "$both"
+  grep '_gpu_' "$csv" >> "$both"
+  threads=$(grep ',prefill_cpu_mt,' "$both" | sed 's/.*threads=\([0-9]*\).*/\1/' | sort -n | tail -n 1)
+  series="prefill_cpu_seq $shape,prefill_cpu_mt $shape threads=$threads"
+  plot "$both" --x tokens --out "$dir/scale_prefill.png" \
+    --series "$series,prefill_gpu_naive $shape,prefill_gpu_opt $shape" \
+    --title "Tiempo hasta el primer token del modelo de 154 millones de parámetros, según el largo del prompt" \
+    --xlabel "tokens del prompt"
+  plot "$both" --x context --out "$dir/scale_decode.png" \
+    --series "decode_cpu_opt $shape,decode_gpu_naive $shape,decode_gpu_opt $shape" \
+    --title "Tiempo de generar un token con el modelo de 154 millones de parámetros, según el contexto" \
+    --xlabel "tokens que ya hay en el contexto"
+  rm -f "$both"
+done

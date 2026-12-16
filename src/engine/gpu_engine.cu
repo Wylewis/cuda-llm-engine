@@ -237,7 +237,11 @@ struct GpuEngine::Impl {
     branch = Buffer<float>(context * d);
     mixed = Buffer<float>(context * d);
     qkv = Buffer<float>(3 * context * d);
-    scores = Buffer<float>(gpu::attention_scores_size(config.context, 0, config.n_heads));
+    if (!kernels.attention) {
+      // Solo la primera version guarda la matriz de puntajes, que con 2048
+      // posiciones y 16 cabezas son 268 MB.
+      scores = Buffer<float>(gpu::attention_scores_size(config.context, 0, config.n_heads));
+    }
     hidden = Buffer<float>(4 * context * d);
     logits = Buffer<float>(context * vocab);
     batch_rows = Buffer<gpu::batch::Row>(context);

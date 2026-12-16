@@ -122,6 +122,7 @@ mark_gpu_sources(
   bench/gpu_decode_bench.cu
   bench/gpu_batch_bench.cu
   bench/server_bench.cu
+  bench/scale_bench.cu
   bench/gpu_bpe_bench.cu)
 
 
@@ -231,7 +232,8 @@ foreach(name
     gpu_sampling_bench
     gpu_prefill_bench
     gpu_decode_bench
-    gpu_batch_bench)
+    gpu_batch_bench
+    scale_bench)
   add_engine_bench(${name} bench/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
 endforeach()

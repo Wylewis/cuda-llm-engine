@@ -4202,3 +4202,141 @@ Codificar con 768 merges:
 - No reescribir los tramos del texto donde el merge no cambia nada.
 - Codificar por palabras o por cuentos con una tabla de merges, en lugar de una pasada por merge.
 - La comparación con `tokenizers` de Hugging Face, que pide el enunciado.
+
+## 22. Los modelos grandes
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `scale_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`scale.csv`](../results/rtx3060ti/scale.csv) y [`scale_first.csv`](../results/rtx3060ti/scale_first.csv)
+- **Figuras:** [`scale_prefill.png`](../results/rtx3060ti/scale_prefill.png) y [`scale_decode.png`](../results/rtx3060ti/scale_decode.png)
+
+### Pregunta
+
+Hasta aquí todo se midió con un modelo de 5 millones de parámetros, donde un paso de decode es casi todo lanzar
+kernels. ¿Qué pasa con los tamaños del enunciado, hasta `d_model` 1 024, 12 capas y 2 048 posiciones, que son 154
+millones? ¿Cuánto gana ahí la GPU, qué la limita, y cuánto ayudan la ventana y el lote?
+
+### Qué esperaba
+
+Escrito antes de medir en la GPU. La cuenta usa los kernels de las entradas 14 y 15. Una capa con 2 048 filas son 25 800
+millones de productos en las cuatro matrices, a 1,15 ps cada uno, más 13,6 ms de atención.
+
+- **Prefill de 2 048 tokens:** unos 44 ms por capa, entre 0,5 y 0,65 s en total. La primera versión, unos 5 s.
+- **Contra la CPU con 16 hilos:** entre 9 y 13 veces. La CPU tardaría unos 6 s.
+- **Prefill de 512, 128 y 32 tokens:** de 90 a 130 ms, de 20 a 35 y de 15 a 30. Los dos últimos casi iguales, porque con pocas
+  filas `registers` tarda lo mismo.
+- **Un token más, con el contexto lleno:** entre 2,5 y 3,5 ms. Deja de ser lanzar kernels y pasa a ser leer: son 618 MB de pesos
+  y, a los 412 GB/s de la entrada 1, no puede bajar de 1,5 ms.
+- **La CPU en ese paso:** entre 45 y 55 ms en un hilo, y entre 20 y 30 con varios. Aquí los hilos sí ayudan, porque cada operación
+  dura mucho más que despertarlos.
+- **16 secuencias a la vez:** entre 15 y 25 ms por paso, o sea solo entre 2 y 3 veces más tokens por segundo que una. Con el modelo
+  chico eran 14. Lo que el lote ahorraba eran lanzamientos, y aquí casi no pesan.
+- **Los KV caches:** 202 MB por secuencia, 3,2 GB con 16. Con 64 no entrarían en la tarjeta.
+- **La ventana de 128, en el prefill de 2 048:** la atención baja de 13,6 a 1,6 ms por capa, un 25 % menos en total. En el decode, menos
+  de 10 %.
+- **Según el tamaño:** con el doble de `d_model` el prefill tarda cerca de 4 veces más, y con el doble de capas, 2.
+
+### Cómo se midió
+
+El modelo principal, de 1 024 x 12, lo exportó PyTorch; los otros tamaños se crean con pesos del mismo tipo. Los tiempos incluyen
+subir los tokens y bajar los logits, que se comparan con los de la CPU en la misma corrida. Mediana de 10 corridas tras 1 de
+calentamiento, dos corridas completas, se versiona la segunda. La CPU directa, que tarda minutos, se midió una sola vez por corrida.
+
+La GPU se midió dos veces. La primera vez, en `scale_first.csv`, con la tarjeta caliente; de ahí salen solo los tiempos de CPU. Los de GPU son de
+`scale.csv`, dejándola enfriar. El motivo está en «Lo que salió mal».
+
+### Resultado
+
+Antes de medir se comprobó en la GPU que el motor da lo mismo que PyTorch: con cuatro modelos, 804 de 804 tokens con la primera
+versión de los kernels y 804 de 804 con los optimizados, y 2,5 · 10⁻⁶ de error relativo como mucho. En la CPU, 1 005 de 1 005 con cinco.
+
+El tiempo hasta el primer token, con 154 millones de parámetros:
+
+| Tokens | CPU directa, un hilo | Mejor CPU | GPU, primera versión | GPU optimizada | Contra la CPU | Por token |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 3,60 s | 105 ms | 93,0 ms | 26,2 ms | 4,0 | 819 µs |
+| 128 | 14,1 s | 288 ms | 499 ms | 27,6 ms | 10,4 | 216 µs |
+| 512 | 56,8 s | 1,18 s | 2,64 s | 95,4 ms | 12,4 | 186 µs |
+| 2 048 | 241 s | 5,97 s | 12,4 s | 485 ms | 12,3 | 237 µs |
+
+![Tiempo hasta el primer token del modelo de 154 millones de parámetros, según el largo del prompt](../results/rtx3060ti/scale_prefill.png)
+
+Un token más:
+
+| Contexto | CPU, un hilo | Mejor CPU | GPU, primera versión | GPU optimizada | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|
+| 32 | 36,8 ms | 36,8 ms, 1 hilo | 15,4 ms | 2,38 ms | 15,4 |
+| 128 | 37,9 ms | 37,9 ms, 1 hilo | 15,6 ms | 2,46 ms | 15,4 |
+| 512 | 41,8 ms | 40,5 ms, 8 hilos | 16,2 ms | 2,88 ms | 14,1 |
+| 2 047 | 59,6 ms | 48,1 ms, 8 hilos | 21,0 ms | 4,56 ms | 10,6 |
+
+![Tiempo de generar un token con el modelo de 154 millones de parámetros, según el contexto](../results/rtx3060ti/scale_decode.png)
+
+Varias secuencias en un paso, con el contexto lleno y eligiendo el token con top-p:
+
+| Secuencias | Un paso | Tokens/s | Contra una | KV caches |
+|---:|---:|---:|---:|---:|
+| 1 | 4,64 ms | 215 | 1,0 | 201 MB |
+| 4 | 8,64 ms | 463 | 2,1 | 806 MB |
+| 16 | 28,1 ms | 570 | 2,6 | 3 224 MB |
+
+Con ventana y con otros tamaños:
+
+| Ventana | Prefill de 2 048, CPU | GPU | Un token más, CPU | GPU |
+|---:|---:|---:|---:|---:|
+| no | 5,97 s | 485 ms | 48,1 ms | 4,56 ms |
+| 512 | 4,99 s | 372 ms | 39,4 ms | 2,89 ms |
+| 128 | 4,46 s | 329 ms | 37,9 ms | 2,46 ms |
+
+| `d_model` x capas | Parámetros | Prefill de 2 048, CPU | GPU | Contra la CPU | Un token más, CPU | GPU | Contra la CPU |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 512 x 6 | 20,5 M | 962 ms | 79,7 ms | 12,1 | 8,11 ms | 1,70 ms | 4,8 |
+| 512 x 12 | 39,4 M | 1,94 s | 159 ms | 12,2 | 16,2 ms | 3,29 ms | 4,9 |
+| 768 x 6 | 44,9 M | 1,78 s | 151 ms | 11,7 | 14,6 ms | 1,98 ms | 7,4 |
+| 768 x 12 | 87,5 M | 3,56 s | 303 ms | 11,7 | 29,0 ms | 3,84 ms | 7,5 |
+| 1 024 x 6 | 78,8 M | 3,01 s | 238 ms | 12,7 | 24,0 ms | 2,33 ms | 10,3 |
+| 1 024 x 12 | 154 M | 5,97 s | 485 ms | 12,3 | 48,1 ms | 4,56 ms | 10,6 |
+
+### Lo que salió mal
+
+- **La tarjeta se calienta y baja su reloj.** Con 12 capas el prefill tardaba 2,6 veces lo que con 6, y debía ser el doble. No eran los pesos ni el
+  tamaño: con un motor recién creado tardaba 470 ms, y después de 72 segundos de la primera versión, 608. La tarjeta había llegado a 90 °C y su
+  reloj había bajado de 1 965 a 1 410 MHz. Tras un minuto de reposo volvió a 470. Las dos corridas completas coincidían, porque las dos se
+  calentaban igual. Ahora el arnés espera a que baje de 65 °C antes de cada medición, y entre corridas que duran segundos.
+- **Qué cambia en las entradas anteriores: casi nada.** Se repitieron en frío 220 casos de GPU de las entradas 14, 15 y 17. El cambio
+  típico es de 0,3 % o menos. Lo único que se movió con claridad es la capa de 1 024 a 4 096 con 2 048 filas, la más pesada: `registers` baja
+  de 9,84 a 8,28 ms. Son 2 076 GFLOP/s, el 13 % de lo nominal y no el 11, y 49 veces más rápido que la primera versión y no 40.
+- **Calculé mal la primera versión.** Esperaba 5 s en el prefill de 2 048 tokens y fueron 12,4. Usé 14 ps por producto, que vale con matrices chicas; con
+  estas son 40, como ya mostraba la entrada 14.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Prefill de 2 048 tokens | de 0,5 a 0,65 s | 485 ms |
+| La primera versión | unos 5 s | 12,4 s |
+| Contra la CPU con 16 hilos | de 9 a 13 veces; la CPU, unos 6 s | 12,3 veces; 5,97 s |
+| Prefill de 512, 128 y 32 tokens | de 90 a 130, de 20 a 35 y de 15 a 30 ms | 95,4, 27,6 y 26,2 ms |
+| Un token más, con el contexto lleno | de 2,5 a 3,5 ms | 4,56 ms |
+| La CPU en ese paso | de 45 a 55 ms en un hilo; de 20 a 30 con varios | 59,6 ms; 48,1 ms |
+| 16 secuencias | de 15 a 25 ms; de 2 a 3 veces los tokens de una | 28,1 ms; 2,6 veces |
+| Los KV caches | 202 MB cada uno | 201 MB |
+| La ventana de 128 en el prefill | 25 % menos | 32 % menos |
+| La ventana de 128 en el decode | menos de 10 % | 46 % menos |
+| El doble de `d_model`; el doble de capas | 4 veces; 2 veces | 3,0 y 2,0 |
+
+- **Con un modelo grande optimizar deja de ser opcional.** La primera versión de GPU tarda el doble que la CPU con 16 hilos. La optimizada es 26 veces
+  más rápida que ella, y 497 veces más que la CPU directa, que tarda cuatro minutos.
+- **El decode pasa de lanzar kernels a leer memoria.** Con poco contexto son 2,38 ms, y solo leer los 618 MB de pesos cuesta 1,5. Con el contexto
+  lleno se agregan 2,2 ms, que son de la atención: cada secuencia recorre 2 048 claves por cabeza y cada warp hace 256 de ellas en serie.
+- **El lote rinde mucho menos que con el modelo chico,** 2,6 veces con 16 secuencias contra 14. Había escrito por qué: lo que se ahorraba eran lanzamientos.
+- **La ventana sí importa aquí.** Con el modelo entrenado casi no se notaba. Con 2 048 posiciones ahorra un tercio del prefill y casi la mitad del decode.
+- **En la CPU los hilos no ayudan al decode,** al revés de lo que esperaba. Con una sola fila el motor reparte la atención y no las capas lineales.
+  Probé repartirlas también: con 4 hilos baja de 38 a 32 ms con poco contexto, y con 8 o 16 sube a 45.
+
+### Siguiente
+
+- Repartir las claves de una consulta entre más bloques, para el decode con contextos largos.
+- Elegir entre `warp` y `registers` mirando también cuántas entradas tiene la capa: la regla salió de capas chicas.
+- Comparar con PyTorch, que usa los mismos pesos.

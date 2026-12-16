@@ -183,6 +183,17 @@ para cada prompt de referencia, los logits de la última posición y los tokens 
 | El entrenado, 5 prompts | 1,4 · 10⁻⁵ | 8,9 · 10⁻⁷ | 201 de 201 iguales |
 | Tres modelos mínimos con pesos al azar, 12 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 150 de 150 iguales |
 
+Los modelos grandes del enunciado, con pesos al azar, también coinciden: con `d_model` de 512 a 1 024,
+hasta 12 capas y 2 048 posiciones, sin ventana y con ventanas de 128 y 512, los motores de CPU y de GPU dan
+todos los tokens de PyTorch, con un error relativo de 2,5 · 10⁻⁶ como mucho. No están en el repositorio, porque el
+más grande ocupa 618 MB. Se generan y se comparan así, y hace falta PyTorch:
+
+```
+./tools/export_scale_models.sh
+./build/reference_test export/scale_*
+./build-cuda/gpu_reference_test export/scale_*
+```
+
 Los modelos mínimos de [`tests/fixtures/`](tests/fixtures) cubren lo que el entrenado no usa,
 como la ventana deslizante. La prueba exige menos de 10⁻⁴ de error absoluto y de 10⁻⁵ relativo,
 diez veces menos que lo que propone el enunciado; el detalle está en la entrada 5 de la
@@ -285,6 +296,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 | `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
+| `scale_bench` | Cuánto tardan los modelos grandes, según el largo, la ventana, el tamaño y cuántas secuencias van juntas |
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 | `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
 
@@ -309,6 +321,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
 ./build-cuda/gpu_batch_bench --csv results/<maquina>/gpu_batch.csv
+./build-cuda/scale_bench --runs 10 --warmup 1 --seq-runs 1 --csv results/<maquina>/scale.csv
 ./build/server_overhead_bench --csv results/<maquina>/server_overhead.csv
 ./build-cuda/server_bench --runs 10 --warmup 1 --csv results/<maquina>/server.csv
 ```
@@ -331,7 +344,8 @@ En la GPU cada corrida dura al menos 20 ms de lanzamientos seguidos, y antes de 
 tarjeta trabaja medio segundo. Hace falta porque el controlador le baja el reloj cuando tiene
 poco trabajo: tras un reposo el mismo kernel midió hasta 9,5 veces más lento, y la tarjeta
 tardó más de 200 ms de trabajo seguido en salir del reloj bajo (entrada 11 de la
-[bitácora](docs/bitacora.md)). `--min-batch-ms` cambia la duración de las corridas en los dos
+[bitácora](docs/bitacora.md)). También lo baja cuando pasa de unos 85 °C, y entonces el mismo prefill tardó
+30 % más: antes de cada medición el arnés espera a que se enfríe (entrada 22). `--min-batch-ms` cambia la duración de las corridas en los dos
 lados.
 
 `ctest` corre cada benchmark con `--quick` solo para comprobar que sigue funcionando: esos
@@ -418,6 +432,12 @@ El servidor entero, con clientes que mandan una petición tras otra: 1 422 token
 13 550 con 16 y 23 056 con 64. Con 16 clientes la mitad de las respuestas llega completa en menos de 55 ms, y el
 primer token en menos de 2. Con menos lugares que clientes la GPU rinde lo mismo, pero casi todo el tiempo de cada
 respuesta es espera en la cola.
+
+![Tiempo hasta el primer token del modelo de 154 millones de parámetros, según el largo del prompt](results/rtx3060ti/scale_prefill.png)
+
+El modelo más grande del enunciado, con 154 millones de parámetros y pesos al azar: un prompt de 2 048 tokens da
+su primer token en 0,49 s, 12 veces más rápido que la CPU con 16 hilos. La primera versión de los kernels tarda
+12,4 s, el doble que la CPU.
 
 La atención sola, con la forma de los modelos grandes del enunciado: con 2 048 posiciones tarda
 54 ms en la GPU, 138 en la CPU con 16 hilos y 1,6 s en uno. Una ventana de 128 la hace 8,3 veces

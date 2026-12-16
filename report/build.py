@@ -240,6 +240,27 @@ def table_server():
     return table(SERVER_HEADER, rows, left=0)
 
 
+def table_large():
+    cpu, gpu = load("scale_first"), load("scale")
+    model = {"d_model": 1024, "layers": 12, "window": 0}
+    rows = []
+    cases = [("prefill", "tokens", n, f"Primer token, prompt de {whole(n)}") for n in (32, 512, 2048)]
+    cases += [("decode", "context", n, f"Un token más, contexto {whole(n)}") for n in (32, 2047)]
+    for what, key, count, name in cases:
+        case = {**model, key: count}
+        fastest = min(
+            us
+            for (variant, params), us in cpu.items()
+            if variant in (f"{what}_cpu_opt", f"{what}_cpu_mt")
+            and {(k, str(v)) for k, v in case.items()} <= params
+        )
+        naive, opt = (median(gpu, f"{what}_{v}", **case) for v in ("gpu_naive", "gpu_opt"))
+        rows.append([name, duration(fastest), duration(naive), duration(opt), times(fastest / opt)])
+    return table(
+        ["", "Mejor CPU", "GPU, primera versión", "GPU optimizada", "Contra la CPU"], rows
+    )
+
+
 def table_continuous():
     data = load("server")
     rows = []
@@ -307,6 +328,7 @@ TABLES = {
     "lineal": table_linear,
     "atencion": table_attention,
     "lote": table_batch,
+    "grande": table_large,
     "servidor": table_server,
     "lote_continuo": table_continuous,
     "contadores": table_counters,

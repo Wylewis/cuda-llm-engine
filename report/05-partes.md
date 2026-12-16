@@ -79,6 +79,19 @@ Si un paso es casi todo lanzar kernels, lo que queda es hacer más trabajo en ca
 
 ![Tiempo de agregar un token a cada secuencia: todas en un mismo paso, o de a una](../results/rtx3060ti/gpu_batch.png)
 
+## Los modelos grandes
+
+Con `d_model` 1 024, 12 capas y 2 048 posiciones son 154 millones de parámetros. Los pesos son al azar, los mismos que usa
+PyTorch:
+
+{{tabla grande}}
+
+![Tiempo hasta el primer token del modelo de 154 millones de parámetros, según el largo del prompt](../results/rtx3060ti/scale_prefill.png)
+
+La primera versión pierde aquí hasta contra la CPU, porque sus hilos leen la matriz a saltos y las matrices ya no entran en la
+caché. El paso de decode deja de ser lanzar kernels: solo leer los 618 MB de pesos cuesta 1,5 ms. Por eso el lote rinde
+menos, 2,6 veces con 16 secuencias contra 14 con el modelo chico.
+
 ## El sampling
 
 Con top-p = 0,9, desde los logits en la GPU hasta los tokens en la CPU:

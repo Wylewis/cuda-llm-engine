@@ -112,15 +112,14 @@ void check_entry(engine::GpuEngine& engine,
   totals.relative = std::max(totals.relative, worst / largest);
 }
 
-void check_model(const std::string& model) {
-  const std::string directory = std::string(REPO_ROOT) + "/" + model;
+void check_model(const std::string& directory) {
   const engine::Weights weights = engine::Weights::load(directory + "/weights.bin");
   const test::Json reference = test::read_json(directory + "/reference.json");
   const engine::Config& config = weights.config();
   EXPECT_TRUE(test::config_of(reference.at("config")) == config);
 
   std::printf("%s: d_model %d, %d capas, %d cabezas, contexto %d, filtro %d, ventana %d\n",
-              model.c_str(),
+              directory.c_str(),
               config.d_model,
               config.n_layers,
               config.n_heads,
@@ -153,11 +152,11 @@ void check_model(const std::string& model) {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
   std::printf("backend: %s\n", CUDA_BACKEND);
   try {
-    for (const char* model : test::REFERENCE_MODELS) {
-      check_model(model);
+    for (const std::string& directory : test::model_directories(argc, argv)) {
+      check_model(directory);
     }
   } catch (const std::exception& error) {
     std::printf("FAIL  gpu_reference_test: %s\n", error.what());

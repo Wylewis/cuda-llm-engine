@@ -14,13 +14,17 @@ convolución.
 | GPU, primera versión | El entrenado, 5 prompts | 1,2 · 10⁻⁵ | 8,3 · 10⁻⁷ | 201 de 201 |
 | GPU, primera versión | Tres mínimos, 12 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 150 de 150 |
 
+También coinciden los modelos grandes con pesos al azar, de hasta 154 millones de parámetros, 12 capas y 2 048 posiciones,
+con y sin ventana. La CPU da 1 005 de 1 005 tokens con cinco modelos, y la GPU 804 de 804 con cuatro, tanto con la primera
+versión de los kernels como con los optimizados. El error relativo es de 2,5 · 10⁻⁶ como mucho.
+
 La tolerancia es 10⁻⁴ de error absoluto y 10⁻⁵ relativo, diez veces más estricta que lo que propone el enunciado.
 Se puede exigir porque el motor hace las mismas operaciones que PyTorch y solo cambia el orden de las sumas. Los
 kernels optimizados pasan la misma prueba, con 1,9 · 10⁻⁵ de diferencia contra los logits de la CPU.
 
 ## Las pruebas
 
-Son 53 y corren con `ctest`. Las que comparan un kernel con la CPU exigen los mismos bits en la emulación. En la GPU
+Son 54 y corren con `ctest`. Las que comparan un kernel con la CPU exigen los mismos bits en la emulación. En la GPU
 no pueden, porque `nvcc` funde cada multiplicación con la suma que le sigue: ahí la prueba calcula, para cada salida,
 cuánto puede apartarse según cuántos redondeos tiene su cuenta.
 

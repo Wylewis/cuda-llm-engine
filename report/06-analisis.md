@@ -5,7 +5,7 @@ Las siete preguntas del enunciado. Dos dependen de mediciones que todavía no se
 ## 1. El roofline
 
 **Pendiente: es sobre la T4, y falta medir ahí.** Lo que se sabe en la RTX 3060 Ti es que el kernel más rápido, la capa
-lineal grande con 2 048 filas, llega a 1 746 GFLOP/s: el 11 % de lo nominal. Una lectura simple de memoria llega a
+lineal grande con 2 048 filas, llega a 2 076 GFLOP/s con la tarjeta fría: el 13 % de lo nominal. Una lectura simple de memoria llega a
 412 GB/s, el 92 %.
 
 ## 2. Prefill contra decode
@@ -29,7 +29,7 @@ lanzamientos, 22,2 contra 7,4 µs; con 2 048 se ahorra escribir y volver a leer 
 
 Al pasar de 1 024 a 2 048 posiciones, la atención completa de la primera versión tarda 4,27 veces más y la de ventana
 128, 2,26: una crece con el cuadrado y la otra en proporción. Con 2 048 posiciones y el kernel fusionado, la ventana
-baja de 13,6 a 1,57 ms.
+baja de 13,6 a 1,57 ms. En el modelo grande entero eso es un tercio menos de prefill y casi la mitad de decode.
 
 La convolución mira 3 filas hacia atrás. Dentro de un prompt son las filas anteriores; en el decode viajan en el KV cache
 y ocupan 18 KB por secuencia. Como kernel propio no vale la pena: tarda entre 7,2 y 7,4 µs con cualquier tamaño, que es
@@ -46,8 +46,8 @@ Los tiempos del motor incluyen subir los tokens y bajar los logits. Con la versi
 de un token: 0,66 contra 1,44 ms. Con la primera versión recién empataba con 4. La ventaja está entre 11 y 12 veces
 desde los 32 tokens.
 
-Falta el prompt de 2 048 tokens, que necesita los modelos grandes. De ellos solo se midió la atención, con `d_model`
-1 024: la GPU es 10 veces más rápida que la CPU con 16 hilos.
+Con 2 048 tokens y el modelo de 154 millones de parámetros, la GPU da el primer token en 0,49 s y la CPU con 16 hilos en 6,0:
+12 veces. En el decode son entre 11 y 15 veces, contra 2,2 a 2,6 con el modelo chico: ahí cada kernel ya tiene trabajo.
 
 ## 7. El tokenizador y el servidor
 
