@@ -3206,3 +3206,114 @@ Límites:
 - El LayerNorm con un bloque por fila.
 - La atención fusionada en un kernel, sin la matriz de puntajes en memoria.
 - Mirar el softmax con contadores, en la T4 de Colab.
+
+## 13. El paso de decode en la GPU
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `gpu_decode_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_decode.csv`](../results/rtx3060ti/gpu_decode.csv) y el control en
+  [`gpu_decode_control/`](../results/rtx3060ti/gpu_decode_control)
+- **Figura:** [`gpu_decode.png`](../results/rtx3060ti/gpu_decode.png)
+
+### Pregunta
+
+¿Cuánto tarda la GPU en generar un token con el KV cache, según el contexto, y cuánto tardaría
+sin él? ¿Le gana a la CPU? ¿En qué se va el paso?
+
+### Qué esperaba
+
+Escrito antes de programar. Un paso de decode son las mismas operaciones del prefill con una
+fila, más correr el historial de la convolución. Son 105 kernels.
+
+- **Con un token de contexto,** la suma de los kernels medidos solos: 2,09 ms de la entrada 11,
+  0,13 de la atención, 0,09 de guardar claves, valores e historial y 0,06 de las copias: entre
+  2,2 y 2,4 ms.
+- **Con 255,** la atención crece poco: los puntajes a unos 15 µs por capa, el softmax a unos 20,
+  porque sus 4 hilos recorren 256 claves tres veces, y la mezcla a 10. Entre 2,3 y 2,6 ms.
+- **Contra la CPU en un hilo,** que tarda de 1,30 a 1,69 ms, la GPU pierde en todos los
+  contextos: entre 0,5 y 0,75 veces.
+- **Sin KV cache,** recalculando la secuencia, la GPU tarda lo que el prefill: 22,5 ms con 256.
+  El cache lo haría entre 8,5 y 10 veces más rápido con 255 tokens, mucho menos que las 228 de
+  la CPU en la entrada 6, y casi nada con menos de 8.
+- **La ventana de 64** casi no se nota: menos de 5 % con 255 tokens.
+- **En qué se va:** `fc2` cerca de 37 %, las otras lineales 34, el LayerNorm 20 y la atención
+  entre 5 y 12. Es decir, en esperar a hilos que hacen sus productos uno tras otro, no en
+  trabajo.
+- **Los tokens generados,** uno por uno con el KV cache, iguales a los de PyTorch.
+
+### Cómo se midió
+
+`cpu_opt` es el motor en un hilo, que es como mejor hace un paso de una sola secuencia (entrada
+10). `gpu_naive` es el paso con el KV cache, con los kernels de las entradas 11 y 12, desde que el
+token está en el host hasta que vuelven sus logits; sin cache, el prefill de la secuencia entera.
+Mediana de 20 corridas tras 3 de calentamiento, con el trabajo previo y las corridas largas de la
+entrada 11. Dos corridas completas; se versiona la segunda. Como control se repitió
+`gpu_prefill_bench`.
+
+```
+./build-cuda/gpu_decode_bench --csv results/rtx3060ti/gpu_decode.csv
+```
+
+### Resultado
+
+Los 351 tokens de los 17 prompts de referencia, generados ahora de a uno con el KV cache, son los de
+PyTorch. `compute-sanitizer`, sin errores.
+
+| Contexto | CPU, un hilo | GPU | CPU / GPU | GPU sin cache | Sin / con | GPU, ventana de 64 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1,26 ms | 2,20 ms | 0,57 | 2,22 ms | 1,01 | 2,21 ms |
+| 8 | 1,35 ms | 2,22 ms | 0,61 | 2,36 ms | 1,07 | 2,22 ms |
+| 32 | 1,29 ms | 2,26 ms | 0,57 | 3,68 ms | 1,63 | 2,27 ms |
+| 64 | 1,37 ms | 2,32 ms | 0,59 | 6,32 ms | 2,73 | 2,31 ms |
+| 128 | 1,47 ms | 2,37 ms | 0,62 | 11,9 ms | 5,02 | 2,29 ms |
+| 255 | 1,64 ms | 2,47 ms | 0,67 | 22,6 ms | 9,17 | 2,29 ms |
+
+![Tiempo de generar un token según el contexto, en un hilo de CPU y en la GPU, con y sin KV cache](../results/rtx3060ti/gpu_decode.png)
+
+En qué se va el paso, sumando las 6 capas:
+
+| Operación, en µs | Contexto 1 | Contexto 64 | Contexto 255 | Parte con 1 |
+|---|---:|---:|---:|---:|
+| `fc2` | 841 | 844 | 847 | 31,2 % |
+| `fc1`, `qkv` y `proj` | 736 | 708 | 711 | 27,3 % |
+| LayerNorm | 559 | 526 | 521 | 20,7 % |
+| Atención | 104 | 191 | 355 | 3,9 % |
+| Suma, convolución, historial, GELU, embeddings y guardar claves y valores | 265 | 223 | 203 | 9,8 % |
+| Logits | 39 | 39 | 39 | 1,4 % |
+| Copias | 116 | 119 | 112 | 4,3 % |
+| Todo, con marcas | 2 698 | 2 660 | 2 817 | 100 % |
+
+Los tiempos de `gpu_naive` cambian 0,3 % de una corrida a la otra en la fila típica y 1,0 % en la
+peor. El prefill del control repite el de la entrada 12.
+
+**Lo que salió mal.** La primera tanda no sirvió: a mitad de la segunda corrida otro programa empezó
+a usar la tarjeta y el paso de decode midió 1,6 veces más, con un rango entre cuartiles normal. Solo
+se notó porque las dos corridas no coincidían. Desde ahora el script de medición mira la memoria
+ocupada de la tarjeta antes y después de cada benchmark, y repite el que coincidió con otro.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Con un token de contexto | de 2,2 a 2,4 ms | 2,20 ms |
+| Con 255 | de 2,3 a 2,6 ms | 2,47 ms |
+| Contra un hilo de CPU | de 0,5 a 0,75 veces | de 0,57 a 0,67 |
+| El KV cache, con 255 tokens | de 8,5 a 10 veces más rápido | 9,2 |
+| La ventana de 64, con 255 tokens | menos de 5 % | 7 % menos |
+| `fc2`, otras lineales, LayerNorm y atención, con un token | 37, 34, 20 y de 5 a 12 % | 31, 27, 21 y 4 % |
+| Los tokens | los de PyTorch | los de PyTorch |
+
+- **En la GPU un paso de una secuencia es más lento que en un hilo de CPU,** en todos los contextos.
+  No es por la cantidad de cuentas: son 5 millones de productos, y a su velocidad nominal la tarjeta
+  los haría en menos de una milésima de ese tiempo. Es que cada hilo hace sus 256 o 1 024 productos
+  en serie.
+- **El KV cache vale mucho menos que en la CPU:** 9 veces con 255 tokens contra 228. La GPU recalcula
+  256 posiciones en lo que tarda en hacer 9 pasos, porque con una fila casi toda la tarjeta espera.
+  Por eso mismo el servidor tiene que hacer varios pasos a la vez.
+- **Generar ya funciona de punta a punta en la GPU:** `generate --gpu`.
+
+### Siguiente
+
+- La capa lineal optimizada, que también tiene que servir con una sola fila.
+- Varias secuencias en un mismo paso.

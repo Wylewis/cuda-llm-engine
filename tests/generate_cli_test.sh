@@ -26,6 +26,10 @@ grep -q "^prompt     8 tokens" "$work/stats.txt" || fail "no informa los tokens 
 grep -q "^generados  12 tokens" "$work/stats.txt" || fail "no informa los tokens generados"
 grep -q "^fin        limite de tokens" "$work/stats.txt" || fail "no dice por que se detuvo"
 
+# El motor de GPU continua igual.
+[ "$("$generate" --gpu "$model" "whole family.
+" 12 2> /dev/null)" = "$expected" ] || fail "con --gpu la continuacion no es la de la referencia"
+
 # Sin tokens que generar devuelve el prompt.
 [ "$("$generate" "$model" "Once upon a time" 0 2> /dev/null)" = "Once upon a time" ] ||
   fail "con 0 tokens no devuelve el prompt"

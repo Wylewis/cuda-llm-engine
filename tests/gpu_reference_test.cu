@@ -1,10 +1,9 @@
 // El motor de GPU contra PyTorch, con los mismos reference.json y los mismos
 // limites de error que el de CPU (tests/reference_test.cpp).
 //
-// Los tokens que genera el modelo se comprueban sin generarlos de a uno. Un
-// solo forward sobre el prompt seguido de los tokens de PyTorch da, en cada
-// posicion, el token que el modelo elegiria ahi; si en todas es el que eligio
-// PyTorch, generar de a uno da la misma secuencia.
+// Los tokens que genera el modelo se comprueban de dos maneras: en un solo
+// forward sobre el prompt seguido de los tokens de PyTorch, que da en cada
+// posicion el que el modelo elegiria, y generandolos de a uno con el KV cache.
 
 #include <algorithm>
 #include <cmath>
@@ -72,7 +71,8 @@ void check_entry(engine::GpuEngine& engine, const test::Json& entry, Totals& tot
 
   // El prefill del prompt solo, que es lo que usa el motor, da esos mismos
   // logits: las posiciones de despues no cambian las de antes.
-  const std::vector<float> prefill = engine.prefill(prompt.data(), count);
+  engine::GpuCache cache = engine.new_cache();
+  const std::vector<float> prefill = engine.prefill(prompt.data(), count, cache);
   EXPECT_TRUE(std::equal(prefill.begin(), prefill.end(), last));
 
   const int compared = length - count + 1;
@@ -82,6 +82,9 @@ void check_entry(engine::GpuEngine& engine, const test::Json& entry, Totals& tot
     equal += engine::cpu::argmax(row, vocab_size) == greedy[static_cast<std::size_t>(i)] ? 1 : 0;
   }
   EXPECT_TRUE(equal == compared);
+  const std::vector<engine::Token> generated =
+      engine.generate_greedy(prompt.data(), count, compared);
+  EXPECT_TRUE(generated == std::vector<engine::Token>(greedy.begin(), greedy.begin() + compared));
 
   std::printf("%8d  %14.2e  %14.2e  %9.3f  %7d de %d\n",
               count,

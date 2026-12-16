@@ -99,14 +99,68 @@ void test_matches_cpu() {
     const std::vector<Token> tokens = sample_tokens(config.context, config.vocab_size, ++seed);
     // De mayor a menor: lo que dejo una secuencia larga en la memoria de
     // trabajo no puede cambiar el resultado de una corta.
+    engine::GpuCache reused = gpu.new_cache();
     for (const int count : {config.context, 7, 3, 1}) {
       const std::vector<float> full = gpu.forward(tokens.data(), count);
       EXPECT_TRUE(same_logits(full, cpu.forward(tokens.data(), count)));
       // Los mismos kernels sobre los mismos datos: la ultima fila es identica
       // tambien en la GPU.
       const std::vector<float> last(full.end() - config.vocab_size, full.end());
-      EXPECT_TRUE(gpu.prefill(tokens.data(), count) == last);
+      engine::GpuCache cache = gpu.new_cache();
+      EXPECT_TRUE(gpu.prefill(tokens.data(), count, cache) == last);
+      EXPECT_TRUE(cache.pos() == count);
+      // Una secuencia que vuelve a empezar no ve nada de la anterior.
+      reused.rewind(0);
+      EXPECT_TRUE(gpu.prefill(tokens.data(), count, reused) == last);
     }
+  }
+}
+
+// El mismo resultado entrando los tokens de a uno, o en partes, que todos
+// juntos. Las cuentas de cada posicion son las mismas: en la emulacion y en la
+// GPU tiene que dar los mismos bits.
+void test_decode_matches_forward() {
+  const Config configs[] = {
+      small_config(), small_config(5), small_config(0, 1), small_config(3, 6)};
+  std::uint32_t seed = 100;
+  for (const Config& config : configs) {
+    const Weights weights = engine::random_weights(config, ++seed);
+    GpuEngine gpu(weights);
+    const int count = config.context;
+    const std::vector<Token> tokens = sample_tokens(count, config.vocab_size, ++seed);
+    const std::vector<float> full = gpu.forward(tokens.data(), count);
+    const auto row = [&](int p) {
+      const auto begin = full.begin() + static_cast<std::ptrdiff_t>(p) * config.vocab_size;
+      return std::vector<float>(begin, begin + config.vocab_size);
+    };
+    for (const int prompt : {1, 2, 5, count - 1}) {
+      engine::GpuCache cache = gpu.new_cache();
+      EXPECT_TRUE(gpu.prefill(tokens.data(), prompt, cache) == row(prompt - 1));
+      for (int p = prompt; p < count; ++p) {
+        EXPECT_TRUE(gpu.decode_step(tokens[static_cast<std::size_t>(p)], cache) == row(p));
+      }
+      EXPECT_TRUE(cache.pos() == count);
+    }
+    engine::GpuCache parts = gpu.new_cache();
+    gpu.prefill(tokens.data(), 2, parts);
+    gpu.prefill(tokens.data() + 2, 3, parts);
+    EXPECT_TRUE(gpu.prefill(tokens.data() + 5, count - 5, parts) == row(count - 1));
+
+    // Dos secuencias que avanzan intercaladas no se mezclan.
+    engine::GpuCache a = gpu.new_cache();
+    engine::GpuCache b = gpu.new_cache();
+    const std::vector<Token> other = sample_tokens(4, config.vocab_size, ++seed);
+    const std::vector<float> other_full = gpu.forward(other.data(), 4);
+    gpu.prefill(tokens.data(), 3, a);
+    gpu.prefill(other.data(), 3, b);
+    EXPECT_TRUE(gpu.decode_step(tokens[3], a) == row(3));
+    EXPECT_TRUE(gpu.decode_step(other[3], b) ==
+                std::vector<float>(other_full.end() - config.vocab_size, other_full.end()));
+
+    // Generar, contra la CPU, hasta llenar el contexto.
+    EXPECT_TRUE(gpu.generate_greedy(tokens.data(), 2, 100) ==
+                CpuEngine(weights).generate_greedy(tokens.data(), 2, 100));
+    EXPECT_TRUE(gpu.generate_greedy(tokens.data(), 2, 3).size() == 3);
   }
 }
 
@@ -129,12 +183,15 @@ void test_profile() {
   const Weights weights = engine::random_weights(config, 40);
   GpuEngine gpu(weights);
   const std::vector<Token> tokens = sample_tokens(6, config.vocab_size, 41);
-  const std::vector<engine::OpTime> times = gpu.profile_prefill(tokens.data(), 6);
+  engine::GpuCache cache = gpu.new_cache();
+  const std::vector<engine::OpTime> times = gpu.profile(tokens.data(), 6, cache);
+  EXPECT_TRUE(cache.pos() == 6);
 
   std::vector<std::string> expected = {"upload_tokens", "embed"};
   for (int layer = 0; layer < config.n_layers; ++layer) {
     for (const char* op : {"layer_norm",
                            "causal_conv",
+                           "shift_history",
                            "add",
                            "layer_norm",
                            "linear_qkv",
@@ -175,20 +232,28 @@ void test_rejects_bad_sequences() {
     gpu.forward(tokens.data(), 0);
   }));
   EXPECT_TRUE(throws<std::length_error>([&] {
-    gpu.prefill(tokens.data(), config.context + 1);
+    gpu.forward(tokens.data(), config.context + 1);
+  }));
+  engine::GpuCache cache = gpu.new_cache();
+  EXPECT_TRUE(throws<std::invalid_argument>([&] {
+    gpu.prefill(&outside, 1, cache);
   }));
   EXPECT_TRUE(throws<std::invalid_argument>([&] {
-    gpu.prefill(&outside, 1);
+    gpu.profile(&outside, 1, cache);
   }));
-  EXPECT_TRUE(throws<std::invalid_argument>([&] {
-    gpu.profile_prefill(&outside, 1);
+  // Con el contexto lleno no entra otro token, y el intento no cambia nada.
+  gpu.prefill(tokens.data(), config.context, cache);
+  EXPECT_TRUE(throws<std::length_error>([&] {
+    gpu.decode_step(tokens[0], cache);
   }));
+  EXPECT_TRUE(cache.pos() == config.context);
 }
 
 }
 
 int main() {
   test_matches_cpu();
+  test_decode_matches_forward();
   test_weights_can_go_away();
   test_profile();
   test_rejects_bad_sequences();

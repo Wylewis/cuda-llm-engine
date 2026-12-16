@@ -20,6 +20,31 @@ struct OpTime {
   double us;
 };
 
+// Lo que una secuencia guarda en la GPU entre un paso y el siguiente: por capa,
+// las claves y los valores de sus posiciones y las ultimas entradas de la
+// convolucion. La crea GpuEngine::new_cache.
+class GpuCache {
+ public:
+  GpuCache(GpuCache&&) noexcept;
+  GpuCache& operator=(GpuCache&&) noexcept;
+  ~GpuCache();
+
+  // Cuantas posiciones lleva la secuencia.
+  int pos() const;
+
+  // Vuelve a una posicion anterior; lo que venga despues pisa lo que habia. Con
+  // 0 la secuencia empieza de nuevo. Con otra posicion las claves y los valores
+  // son los de entonces, pero el historial de la convolucion no: sirve para
+  // medir varias veces el mismo paso, no para generar.
+  void rewind(int pos);
+
+ private:
+  friend class GpuEngine;
+  struct Impl;
+  explicit GpuCache(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
 // Usa siempre la misma memoria de trabajo, asi que solo lo puede llamar un
 // hilo a la vez: el dueno de la GPU.
 class GpuEngine {
@@ -33,21 +58,30 @@ class GpuEngine {
 
   const Config& config() const;
 
-  // Las tres funciones que siguen lanzan lo que check_sequence.
+  // Una secuencia vacia, con lugar para todo el contexto.
+  GpuCache new_cache() const;
 
-  // Los logits de todas las posiciones, [count x vocab_size].
+  // Las funciones que siguen hacen lo mismo que las de CpuEngine y lanzan lo
+  // que check_sequence.
+
+  // Los logits de todas las posiciones, [count x vocab_size], sin guardar nada.
   std::vector<float> forward(const Token* tokens, int count);
 
-  // Procesa el prompt entero, desde la posicion 0, y devuelve los logits de la
-  // ultima, [vocab_size]. Las claves y los valores de cada capa quedan
-  // guardados en la GPU.
-  std::vector<float> prefill(const Token* tokens, int count);
+  // Procesa `count` tokens a continuacion de lo que ya hay en `cache` y
+  // devuelve los logits de la ultima posicion, [vocab_size].
+  std::vector<float> prefill(const Token* tokens, int count, GpuCache& cache);
 
-  // Hace un prefill y devuelve cuanto tardo cada una de sus operaciones, en el
-  // orden en que corrieron, incluidas las copias de entrada y de salida. La
-  // suma es el prefill entero: lo que la GPU espera entre una operacion y la
-  // siguiente cuenta en la siguiente.
-  std::vector<OpTime> profile_prefill(const Token* tokens, int count);
+  // Agrega un token a la secuencia y devuelve los logits de su posicion.
+  std::vector<float> decode_step(Token token, GpuCache& cache);
+
+  // Continua el prompt eligiendo cada vez el token mas probable.
+  std::vector<Token> generate_greedy(const Token* tokens, int count, int max_new);
+
+  // Hace lo mismo que `prefill` y devuelve cuanto tardo cada una de sus
+  // operaciones, en el orden en que corrieron, incluidas las copias de entrada
+  // y de salida. La suma es la pasada entera: lo que la GPU espera entre una
+  // operacion y la siguiente cuenta en la siguiente.
+  std::vector<OpTime> profile(const Token* tokens, int count, GpuCache& cache);
 
  private:
   struct Impl;

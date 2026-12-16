@@ -56,6 +56,7 @@ Worst worst_linear{"linear"};
 Worst worst_gelu{"gelu"};
 Worst worst_add{"add"};
 Worst worst_causal_conv{"causal_conv"};
+Worst worst_history{"shift_hist"};
 Worst worst_store{"store_kv"};
 Worst worst_attention{"attention"};
 
@@ -419,6 +420,41 @@ void test_causal_conv() {
   }
 }
 
+void test_shift_history() {
+  std::uint32_t seed = 6500;
+  for (const int width : {1, 2, 4, 6}) {
+    // Con menos filas que width - 1 sobreviven filas del historial anterior. 70
+    // canales son mas de un bloque en la emulacion.
+    for (const int rows : {1, 2, 3, 9}) {
+      for (const int channels : {1, 70}) {
+        const std::size_t size = static_cast<std::size_t>((width - 1) * channels);
+        const std::vector<float> previous = pseudo_random(size, ++seed);
+        const std::vector<float> x =
+            pseudo_random(static_cast<std::size_t>(rows * channels), ++seed);
+        std::vector<float> expected = previous;
+        cpu::shift_history(expected.data(), x.data(), rows, channels, width);
+        const Buffer<float> device_previous = on_device(previous);
+        const Buffer<float> device_x = on_device(x);
+        // De un arreglo a otro y en el lugar.
+        Output apart(size);
+        gpu::shift_history(
+            device_previous.data(), device_x.data(), apart.data(), rows, channels, width);
+        Output in_place(previous);
+        gpu::shift_history(
+            in_place.data(), device_x.data(), in_place.data(), rows, channels, width);
+        EXPECT_TRUE(apart.fetch());
+        EXPECT_TRUE(in_place.fetch());
+        bool matches = true;
+        for (std::size_t i = 0; i < size; ++i) {
+          matches = same(worst_history, apart[i], expected[i], 0.0) && matches;
+          matches = same(worst_history, in_place[i], expected[i], 0.0) && matches;
+        }
+        EXPECT_TRUE(matches);
+      }
+    }
+  }
+}
+
 void test_store_keys_values() {
   struct Case {
     int rows;
@@ -700,6 +736,7 @@ int main() {
   test_gelu();
   test_add();
   test_causal_conv();
+  test_shift_history();
   test_store_keys_values();
   test_attention();
   test_attention_with_large_scores();
@@ -713,6 +750,7 @@ int main() {
                              &worst_gelu,
                              &worst_add,
                              &worst_causal_conv,
+                             &worst_history,
                              &worst_store,
                              &worst_attention}) {
     print_worst(*worst);

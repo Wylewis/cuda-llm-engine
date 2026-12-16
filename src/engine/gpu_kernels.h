@@ -55,6 +55,13 @@ void causal_conv(const float* x,
                  int channels,
                  int width);
 
+// Deja en `history` las width - 1 filas que quedan justo antes de la proxima:
+// las ultimas de lo que habia en `previous` seguido de las de `x`. Un hilo por
+// canal, que las recorre de la mas vieja a la mas nueva; por eso `history`
+// puede ser `previous`.
+void shift_history(
+    const float* previous, const float* x, float* history, int rows, int channels, int width);
+
 // Un hilo por cada valor que se guarda: 2 d_model por fila.
 void store_keys_values(const float* qkv,
                        float* keys,

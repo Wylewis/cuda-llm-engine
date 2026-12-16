@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <cstddef>
+#include <utility>
 
 #include "cuda_compat.h"
+#include "src/engine/cpu_kernels.h"
 #include "src/engine/gpu_buffer.h"
 #include "src/engine/gpu_kernels.h"
 
@@ -120,6 +122,48 @@ struct DeviceLayer {
 
 }
 
+// Todo en un solo arreglo, capa tras capa: las claves, los valores, ambos de
+// [n_heads][context][head_dim], y el historial de la convolucion.
+struct GpuCache::Impl {
+  std::size_t kv_size;
+  std::size_t layer_size;
+  Buffer<float> storage;
+  int pos = 0;
+
+  explicit Impl(const Config& config)
+      : kv_size(static_cast<std::size_t>(config.context) * config.d_model),
+        layer_size(2 * kv_size + static_cast<std::size_t>(config.conv_width - 1) * config.d_model),
+        storage(layer_size * static_cast<std::size_t>(config.n_layers)) {
+  }
+
+  float* keys(std::size_t layer) const {
+    return storage.data() + layer * layer_size;
+  }
+
+  float* values(std::size_t layer) const {
+    return keys(layer) + kv_size;
+  }
+
+  float* history(std::size_t layer) const {
+    return values(layer) + kv_size;
+  }
+};
+
+GpuCache::GpuCache(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {
+}
+
+GpuCache::GpuCache(GpuCache&&) noexcept = default;
+GpuCache& GpuCache::operator=(GpuCache&&) noexcept = default;
+GpuCache::~GpuCache() = default;
+
+int GpuCache::pos() const {
+  return impl_->pos;
+}
+
+void GpuCache::rewind(int pos) {
+  impl_->pos = pos;
+}
+
 struct GpuEngine::Impl {
   Config config;
 
@@ -129,9 +173,8 @@ struct GpuEngine::Impl {
   Buffer<float> ln_f_weight;
   Buffer<float> ln_f_bias;
 
-  // Por capa, las claves y los valores: [n_heads][context][head_dim].
-  std::vector<Buffer<float>> keys;
-  std::vector<Buffer<float>> values;
+  // La secuencia de forward, que no se guarda.
+  GpuCache::Impl scratch;
   // Las filas anteriores a la primera, que al empezar una secuencia son ceros.
   Buffer<float> no_history;
 
@@ -147,7 +190,7 @@ struct GpuEngine::Impl {
   Buffer<float> hidden;
   Buffer<float> logits;
 
-  explicit Impl(const Weights& weights) : config(weights.config()) {
+  explicit Impl(const Weights& weights) : config(weights.config()), scratch(config) {
     const std::size_t d = static_cast<std::size_t>(config.d_model);
     const std::size_t context = static_cast<std::size_t>(config.context);
     const std::size_t vocab = static_cast<std::size_t>(config.vocab_size);
@@ -156,8 +199,6 @@ struct GpuEngine::Impl {
     pos_emb = Buffer<float>(weights.pos_emb(), context * d);
     for (int index = 0; index < config.n_layers; ++index) {
       layers.emplace_back(weights.layer(index), d, conv_width);
-      keys.emplace_back(context * d);
-      values.emplace_back(context * d);
     }
     ln_f_weight = Buffer<float>(weights.ln_f_weight(), d);
     ln_f_bias = Buffer<float>(weights.ln_f_bias(), d);
@@ -175,30 +216,38 @@ struct GpuEngine::Impl {
     logits = Buffer<float>(context * vocab);
   }
 
-  // El calculo del modelo para una secuencia de `count` tokens, paso por paso
-  // como CpuEngine::run. Con `clock`, marca el final de cada operacion.
-  std::vector<float> run(const Token* host_tokens, int count, bool all_logits, OpClock* clock) {
+  // El calculo del modelo para `count` posiciones nuevas, paso por paso como
+  // CpuEngine::run. Con `clock`, marca el final de cada operacion.
+  std::vector<float> run(
+      const Token* host_tokens, int count, GpuCache::Impl& cache, bool all_logits, OpClock* clock) {
+    check_sequence(config, host_tokens, count, cache.pos);
     const auto done = [clock](const char* op) {
       if (clock != nullptr) {
         clock->mark(op);
       }
     };
     const int d = config.d_model;
+    const int first_pos = cache.pos;
     const std::size_t cells = static_cast<std::size_t>(count) * d;
 
     tokens.upload(host_tokens, static_cast<std::size_t>(count));
     done("upload_tokens");
-    gpu::embed(tokens.data(), 0, tok_emb.data(), pos_emb.data(), x.data(), count, d);
+    gpu::embed(tokens.data(), first_pos, tok_emb.data(), pos_emb.data(), x.data(), count, d);
     done("embed");
     for (int index = 0; index < config.n_layers; ++index) {
       const std::size_t slot = static_cast<std::size_t>(index);
       const DeviceLayer& layer = layers[slot];
+      float* keys = cache.keys(slot);
+      float* values = cache.values(slot);
+      // Al empezar una secuencia no hay filas anteriores, aunque el arreglo
+      // tenga las de otra.
+      const float* previous = first_pos == 0 ? no_history.data() : cache.history(slot);
 
       gpu::layer_norm(
           x.data(), layer.ln1_weight.data(), layer.ln1_bias.data(), normed.data(), count, d);
       done("layer_norm");
       gpu::causal_conv(normed.data(),
-                       no_history.data(),
+                       previous,
                        layer.conv_weight.data(),
                        layer.conv_bias.data(),
                        branch.data(),
@@ -206,6 +255,8 @@ struct GpuEngine::Impl {
                        d,
                        config.conv_width);
       done("causal_conv");
+      gpu::shift_history(previous, normed.data(), cache.history(slot), count, d, config.conv_width);
+      done("shift_history");
       gpu::add(x.data(), branch.data(), cells);
       done("add");
 
@@ -221,32 +272,32 @@ struct GpuEngine::Impl {
                   3 * d);
       done("linear_qkv");
       gpu::store_keys_values(qkv.data(),
-                             keys[slot].data(),
-                             values[slot].data(),
+                             keys,
+                             values,
                              count,
-                             0,
+                             first_pos,
                              config.n_heads,
                              config.head_dim(),
                              config.context);
       done("store_kv");
       gpu::attention_scores(qkv.data(),
                             3 * d,
-                            keys[slot].data(),
+                            keys,
                             scores.data(),
                             count,
-                            0,
+                            first_pos,
                             config.n_heads,
                             config.head_dim(),
                             config.context,
                             config.window);
       done("attention_scores");
-      gpu::attention_softmax(scores.data(), count, 0, config.n_heads, config.window);
+      gpu::attention_softmax(scores.data(), count, first_pos, config.n_heads, config.window);
       done("attention_softmax");
       gpu::attention_mix(scores.data(),
-                         values[slot].data(),
+                         values,
                          mixed.data(),
                          count,
-                         0,
+                         first_pos,
                          config.n_heads,
                          config.head_dim(),
                          config.context,
@@ -288,6 +339,8 @@ struct GpuEngine::Impl {
       done("add");
     }
 
+    cache.pos = first_pos + count;
+
     // Sin all_logits solo hace falta la ultima posicion.
     const int rows = all_logits ? count : 1;
     const float* last = x.data() + static_cast<std::size_t>(count - rows) * d;
@@ -311,20 +364,42 @@ const Config& GpuEngine::config() const {
   return impl_->config;
 }
 
+GpuCache GpuEngine::new_cache() const {
+  return GpuCache(std::make_unique<GpuCache::Impl>(impl_->config));
+}
+
 std::vector<float> GpuEngine::forward(const Token* tokens, int count) {
-  check_sequence(impl_->config, tokens, count, 0);
-  return impl_->run(tokens, count, true, nullptr);
+  impl_->scratch.pos = 0;
+  return impl_->run(tokens, count, impl_->scratch, true, nullptr);
 }
 
-std::vector<float> GpuEngine::prefill(const Token* tokens, int count) {
-  check_sequence(impl_->config, tokens, count, 0);
-  return impl_->run(tokens, count, false, nullptr);
+std::vector<float> GpuEngine::prefill(const Token* tokens, int count, GpuCache& cache) {
+  return impl_->run(tokens, count, *cache.impl_, false, nullptr);
 }
 
-std::vector<OpTime> GpuEngine::profile_prefill(const Token* tokens, int count) {
-  check_sequence(impl_->config, tokens, count, 0);
+std::vector<float> GpuEngine::decode_step(Token token, GpuCache& cache) {
+  return impl_->run(&token, 1, *cache.impl_, false, nullptr);
+}
+
+std::vector<Token> GpuEngine::generate_greedy(const Token* tokens, int count, int max_new) {
+  const Config& config = impl_->config;
+  GpuCache cache = new_cache();
+  std::vector<float> logits = prefill(tokens, count, cache);
+  std::vector<Token> generated;
+  for (int i = 0; i < max_new; ++i) {
+    const Token token = static_cast<Token>(cpu::argmax(logits.data(), config.vocab_size));
+    generated.push_back(token);
+    if (cache.pos() >= config.context) {
+      break;
+    }
+    logits = decode_step(token, cache);
+  }
+  return generated;
+}
+
+std::vector<OpTime> GpuEngine::profile(const Token* tokens, int count, GpuCache& cache) {
   OpClock clock;
-  impl_->run(tokens, count, false, &clock);
+  impl_->run(tokens, count, *cache.impl_, false, &clock);
   return clock.times();
 }
 
