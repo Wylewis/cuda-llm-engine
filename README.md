@@ -17,7 +17,9 @@ que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma 
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
 En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
 con prefill y decode, y da los mismos tokens que PyTorch; y una segunda versión optimizada de los
-kernels donde se iba el tiempo, entre 3 y 7 veces más rápida. Cada parte del proyecto entra por su propio pull request.
+kernels donde se iba el tiempo, entre 3 y 7 veces más rápida. Elige el próximo token con
+temperatura, top-k y top-p, y hace un paso de decode para muchas secuencias a la vez. Cada parte
+del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -225,7 +227,9 @@ motor las usa salvo que se le pida la primera versión, que es como se mide cuá
 
 Los tokens se comprueban con un solo forward sobre el prompt seguido de lo que generó PyTorch:
 en cada posición, el más probable tiene que ser el que PyTorch eligió. Y además generándolos de
-a uno. `profile` hace la misma pasada marcando con eventos CUDA cuándo termina cada operación.
+a uno. `decode_batch` agrega un token a varias secuencias en un mismo paso, cada una con su KV cache,
+su posición y su forma de elegir: lanza los mismos kernels que para una sola, y por eso con 64
+secuencias rinde entre 26 y 32 veces más que de a una. `profile` hace la misma pasada marcando con eventos CUDA cuándo termina cada operación.
 
 ## Benchmarks
 
@@ -250,6 +254,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_sampling_bench` | Cuánto cuesta elegir el próximo token en la CPU y en la GPU, según cuántas filas haya |
 | `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
+| `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -269,6 +274,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/gpu_sampling_bench --csv results/<maquina>/gpu_sampling.csv
 ./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ./build-cuda/gpu_decode_bench --csv results/<maquina>/gpu_decode.csv
+./build-cuda/gpu_batch_bench --csv results/<maquina>/gpu_batch.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
@@ -363,6 +369,12 @@ El mismo prefill con los kernels optimizados, agregados de a uno: la capa lineal
 compartida y en registros, el LayerNorm con un warp por fila, la atención sin su matriz de puntajes
 y menos lanzamientos. El prompt de 256 tokens pasa de 22,5 a 3,1 ms, 10,7 veces más rápido que la
 CPU con 16 hilos, y generar un token, de 2,2 a 0,66 ms, entre 2,2 y 2,6 veces más rápido que la CPU.
+
+![Tiempo de agregar un token a cada secuencia, todas en un mismo paso o de a una](results/rtx3060ti/gpu_batch.png)
+
+Varias secuencias en un mismo paso de decode: con 16 tarda solo 20 % más que con una, porque el
+tiempo se va en lanzar kernels y se lanzan los mismos. Con 64 y poco contexto salen 43 000 tokens por
+segundo, 32 veces más que haciéndolas de a una y 68 veces más que un hilo de CPU.
 
 La atención sola, con la forma de los modelos grandes del enunciado: con 2 048 posiciones tarda
 54 ms en la GPU, 138 en la CPU con 16 hilos y 1,6 s en uno. Una ventana de 128 la hace 8,3 veces
