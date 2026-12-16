@@ -118,7 +118,8 @@ mark_gpu_sources(
   bench/gpu_sampling_bench.cu
   bench/gpu_prefill_bench.cu
   bench/gpu_decode_bench.cu
-  bench/gpu_batch_bench.cu)
+  bench/gpu_batch_bench.cu
+  bench/server_bench.cu)
 
 add_library(tokenizer STATIC src/tokenizer/bpe.cpp)
 configure_engine_target(tokenizer)
@@ -218,6 +219,8 @@ foreach(name
 endforeach()
 add_engine_bench(server_overhead_bench bench/server_overhead_bench.cpp)
 target_link_libraries(server_overhead_bench PRIVATE server)
+add_engine_bench(server_bench bench/server_bench.cu)
+target_link_libraries(server_bench PRIVATE server)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)

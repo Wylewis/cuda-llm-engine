@@ -3872,3 +3872,126 @@ Y el servidor. La última columna compara con el paso de decode medido en la ent
 ### Siguiente
 
 - Medir el servidor con el modelo de verdad: tokens por segundo y espera de cada cliente.
+
+## 19. El servidor con muchos clientes
+
+- **Fecha:** 2026-12-16
+- **Benchmark:** `server_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`server.csv`](../results/rtx3060ti/server.csv)
+- **Figura:** [`server.png`](../results/rtx3060ti/server.png)
+
+### Pregunta
+
+Con el modelo de verdad, ¿cuántos tokens por segundo entrega el servidor según cuántos clientes hay y
+cuántos lugares tiene el lote? ¿Cuánto espera cada cliente, y en qué? ¿Cuánto aporta que las peticiones
+entren y salgan entre pasos, en lugar de esperar a que termine el lote entero?
+
+### Qué esperaba
+
+Escrito antes de medir. Cada cliente manda una petición, espera la respuesta y manda la siguiente. Piden
+entre 16 y 112 tokens, 64 en promedio, con prompts de una frase y top-p = 0,9. La cuenta sale de dos
+números ya medidos: el paso según el tamaño del lote (entrada 17) y el prefill de un prompt corto, unos
+0,8 ms, que se hace de a uno y detiene a los demás.
+
+- **Un cliente:** entre 1 100 y 1 300 tokens por segundo, lo mismo que sin servidor.
+- **Cuatro:** entre 4 200 y 5 000.
+- **16 clientes y 16 lugares:** entre 12 000 y 15 000. El paso solo daría 18 600: el resto se va en los
+  prefill de las que entran.
+- **64 clientes y 64 lugares:** entre 22 000 y 30 000, con un tercio del tiempo en prefill.
+- **64 clientes con menos lugares:** un lugar, unos 1 200 tokens por segundo; 4, unos 4 700; 16, lo mismo
+  que con 16 clientes. Lo que cambia es la espera: con 16 lugares, tres cuartos del tiempo total es cola.
+- **La latencia con 16 clientes:** la mitad de las respuestas en menos de 75 ms y el 95 % en menos de 130.
+  El primer token, en menos de 5 ms para la mitad.
+- **Esperar al lote entero:** entre 1,3 y 1,7 veces menos tokens por segundo, porque el lote dura lo que su
+  respuesta más larga.
+- **El mismo servidor con el motor de CPU:** entre 500 y 650 tokens por segundo con cualquier cantidad de
+  clientes, porque hace las peticiones del paso una tras otra.
+
+### Cómo se midió
+
+Con el modelo entrenado. La petición número *i* es siempre la misma, la mande quien la mande: uno de siete
+prompts de entre 8 y 17 palabras, un largo al azar entre 16 y 112 tokens y su semilla. Los clientes toman la próxima de una
+lista común. Cada corrida atiende entre 64 y 1 024 peticiones, y de cada una salen los tokens por segundo y
+los percentiles de esa corrida. Mediana de 10 corridas tras 1 de calentamiento, dos corridas completas, se versiona la
+segunda. Las peticiones pueden terminar antes si el modelo cierra el cuento.
+
+### Resultado
+
+Con un lugar para cada cliente. Los tiempos están en milisegundos, desde que el cliente llama a `submit`:
+
+| Clientes | Lugares | Tokens/s | Cola, mitad | Primer token, mitad | Primer token, 95 % | Total, mitad | Total, 95 % |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1 | 1 422 | 0,045 | 0,88 | 1,02 | 30,7 | 68,3 |
+| 4 | 4 | 4 757 | 0,71 | 1,55 | 2,44 | 37,7 | 82,0 |
+| 16 | 16 | 13 550 | 0,88 | 1,74 | 3,38 | 54,4 | 116 |
+| 64 | 64 | 23 056 | 3,11 | 3,92 | 12,2 | 122 | 272 |
+
+Con 64 clientes y menos lugares:
+
+| Clientes | Lugares | Tokens/s | Cola, mitad | Primer token, mitad | Primer token, 95 % | Total, mitad | Total, 95 % |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 1 | 1 422 | 2 141 | 2 142 | 2 284 | 2 178 | 2 314 |
+| 64 | 4 | 5 012 | 574 | 574 | 624 | 611 | 669 |
+| 64 | 16 | 13 632 | 168 | 169 | 184 | 215 | 287 |
+| 64 | 64 | 23 056 | 3,11 | 3,92 | 12,2 | 122 | 272 |
+
+![Cuánto espera cada respuesta con 64 clientes, según los lugares del lote](../results/rtx3060ti/server.png)
+
+Si las peticiones entraran y salieran todas juntas:
+
+| Clientes | Entran y salen entre pasos | Esperan al lote entero | Diferencia |
+|---:|---:|---:|---:|
+| 4 | 4 757 | 3 133 | 1,52 veces |
+| 16 | 13 550 | 8 396 | 1,61 veces |
+| 64 | 23 056 | 18 479 | 1,25 veces |
+
+El mismo servidor con el motor de CPU en un hilo:
+
+| Clientes | GPU, tokens/s | CPU, tokens/s | Diferencia |
+|---:|---:|---:|---:|
+| 1 | 1 422 | 554 | 2,6 veces |
+| 16 | 13 550 | 546 | 25 veces |
+
+### Lo que salió mal
+
+- **La primera carga de prueba medía el final.** Cada cliente tenía sus peticiones fijas y con 64 clientes eran solo 4 para
+  cada uno. El lote pasaba buena parte del tiempo vaciándose: 35 activas en promedio de 64 lugares, y 20 003 tokens por
+  segundo. Con una lista común y 1 024 peticiones son 58 activas. Esa primera medición se descartó.
+
+### Conclusión
+
+| Qué | Esperaba, tokens/s | Medí |
+|---|---|---|
+| 1 cliente | de 1 100 a 1 300 | 1 422 |
+| 4 clientes | de 4 200 a 5 000 | 4 757 |
+| 16 clientes y 16 lugares | de 12 000 a 15 000 | 13 550 |
+| 64 clientes y 64 lugares | de 22 000 a 30 000 | 23 056 |
+| 64 clientes con 1, 4 y 16 lugares | 1 200, 4 700 y como con 16 clientes | 1 422, 5 012 y 13 632 |
+| Motor de CPU | de 500 a 650 | 554 con 1 cliente y 546 con 16 |
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| 16 clientes: la mitad de las respuestas | menos de 75 ms | 54,4 ms |
+| 16 clientes: el 95 % | menos de 130 ms | 116 ms |
+| 16 clientes: el primer token de la mitad | menos de 5 ms | 1,74 ms |
+| 64 clientes y 16 lugares: parte del total en la cola | tres cuartos | 78 % |
+| Esperar al lote entero | de 1,3 a 1,7 veces menos | 1,52, 1,61 y 1,25 con 4, 16 y 64 |
+
+- **Agrupar peticiones de clientes distintos es lo que hace rendir a la GPU.** De 1 a 16 clientes los tokens por segundo se
+  multiplican por 9,5, y la mitad de las respuestas pasa de 30,7 a 54,4 ms. Con un solo cliente la GPU le gana a
+  la CPU por 2,6 veces; con 16, por 25.
+- **Con 64, cada cliente espera más.** El servidor entrega 1,7 veces más que con 16, pero la respuesta típica tarda 2,2 veces más.
+  Entre atender más y contestar antes hay que elegir, y se elige con la cantidad de lugares.
+- **Pocos lugares no frenan a la GPU: frenan al que espera.** Con 64 clientes y 16 lugares salen los mismos tokens por segundo que con 16
+  clientes, y el 78 % del tiempo de cada respuesta es cola.
+- **Dejar entrar y salir entre pasos vale entre 1,25 y 1,61 veces.** Si no, el lote dura lo que su respuesta más larga y los demás lugares
+  quedan vacíos.
+- **Con 64, el 40 % del tiempo son prefill.** Cada petición que entra hace el suyo sola, en 0,83 ms, y las demás la esperan.
+  Una respuesta media tiene 47,7 tokens, así que son 17,4 µs de los 43,4 que cuesta cada token. Lo que queda da 1,54 ms por
+  paso, que concuerda con los 1,48 a 1,99 de la entrada 17. Con 16 clientes la parte de los prefill es el 24 %.
+
+### Siguiente
+
+- Hacer juntos los prefill de las peticiones que entran en la misma vuelta.
+- Comparar con el lazo de generación de PyTorch, que es lo que pide el renglón S7 del enunciado.
