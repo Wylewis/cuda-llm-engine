@@ -55,4 +55,65 @@ void causal_conv(const float* x,
                  int channels,
                  int width);
 
+// Un hilo por cada valor que se guarda: 2 d_model por fila.
+void store_keys_values(const float* qkv,
+                       float* keys,
+                       float* values,
+                       int rows,
+                       int first_pos,
+                       int n_heads,
+                       int head_dim,
+                       int capacity);
+
+// Cuantos float ocupa la matriz de puntajes de una atencion: una fila por
+// consulta y cabeza, con una columna por cada clave de 0 a first_pos + rows - 1.
+std::size_t attention_scores_size(int rows, int first_pos, int n_heads);
+
+// La atencion en tres kernels que se pasan la matriz de puntajes entera por la
+// memoria global. `scores` es el lugar para esa matriz; lo que tenga antes no
+// importa y al terminar quedan ahi las partes del softmax. Los lugares de las
+// claves que una consulta no atiende no se escriben ni se leen.
+void attention(const float* queries,
+               int query_stride,
+               const float* keys,
+               const float* values,
+               float* scores,
+               float* out,
+               int rows,
+               int first_pos,
+               int n_heads,
+               int head_dim,
+               int capacity,
+               int window);
+
+// Los tres kernels de `attention`, por separado para medirlos.
+
+// Un hilo por consulta, cabeza y clave: los head_dim productos de su puntaje.
+// El hilo de una clave que la consulta no atiende no hace nada.
+void attention_scores(const float* queries,
+                      int query_stride,
+                      const float* keys,
+                      float* scores,
+                      int rows,
+                      int first_pos,
+                      int n_heads,
+                      int head_dim,
+                      int capacity,
+                      int window);
+
+// Un hilo por consulta y cabeza, que recorre su fila de puntajes tres veces:
+// el maximo, las exponenciales con su suma, y la division.
+void attention_softmax(float* scores, int rows, int first_pos, int n_heads, int window);
+
+// Un hilo por salida: la suma de los valores de cada clave por su parte.
+void attention_mix(const float* scores,
+                   const float* values,
+                   float* out,
+                   int rows,
+                   int first_pos,
+                   int n_heads,
+                   int head_dim,
+                   int capacity,
+                   int window);
+
 }

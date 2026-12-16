@@ -15,9 +15,9 @@ tokenizador en un hilo de CPU, el código de referencia del curso, los pasos que
 tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
 que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
 capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
-De la GPU están los primeros kernels, los de las operaciones simples, probados contra la CPU y
-medidos; faltan la atención, el KV cache y el motor que los une. Cada parte del proyecto entra
-por su propio pull request.
+En la GPU está la primera versión de todos los kernels y el motor que procesa con ellos un
+prompt completo y da los logits de PyTorch; faltan el paso de decode con su KV cache y la
+optimización. Cada parte del proyecto entra por su propio pull request.
 
 ## Qué construye
 
@@ -146,8 +146,8 @@ comparación y `bench/plot_losses.py` dibuja la curva de pérdida de cada uno.
 
 ## Motor
 
-El forward del modelo en C++, por ahora en la CPU ([`src/engine/`](src/engine)). Hace el
-cálculo de dos maneras que dan lo mismo: el forward completo de una secuencia, y por partes con
+El forward del modelo en C++, en la CPU y en la GPU ([`src/engine/`](src/engine)). El motor de
+CPU hace el cálculo de dos maneras que dan lo mismo: el forward completo de una secuencia, y por partes con
 un KV cache, con un prefill del prompt y un paso de decode por cada token nuevo. La versión de
 un hilo es la referencia del motor: la de varios hilos y los kernels de GPU se comparan contra
 ella.
@@ -193,16 +193,30 @@ operación se reparte solo si a cada hilo le toca más trabajo que lo que cuesta
 por eso un prompt largo usa todos los hilos y un paso de decode de una secuencia, uno solo.
 
 Los primeros kernels de GPU están en [`gpu_kernels.cu`](src/engine/gpu_kernels.cu): los
-embeddings, el LayerNorm, la convolución, la capa lineal, la GELU y la suma. Son la primera
-versión correcta de cada uno, la más directa: los lazos de afuera de la versión de CPU pasan a
-ser hilos de GPU, uno por salida, y cada hilo hace su cuenta leyendo todo de la memoria global.
-Contra esta versión se mide después cada optimización. `gpu_kernels_test` compara cada kernel
+embeddings, el LayerNorm, la convolución, la capa lineal, la GELU, la suma y la atención. Son la
+primera versión correcta de cada uno, la más directa: los lazos de afuera de la versión de CPU
+pasan a ser hilos de GPU, uno por salida, y cada hilo hace su cuenta leyendo todo de la memoria
+global. La atención son tres kernels que se pasan por ahí la matriz de puntajes entera. Contra
+esta versión se mide después cada optimización. `gpu_kernels_test` compara cada kernel
 con su versión de CPU. En la emulación tienen que dar los mismos bits. En la GPU no pueden:
 `nvcc` funde cada multiplicación con la suma que le sigue en una sola instrucción, que redondea
 una vez en lugar de dos, y `erff` es otra implementación. Ahí la prueba calcula para cada
 salida cuánto puede apartarse, a partir de cuántos redondeos caben en su cuenta, y exige que
 quede dentro; los embeddings y la suma, que no multiplican, tienen que ser idénticos también
 en la GPU.
+
+El motor de GPU ([`gpu_engine.h`](src/engine/gpu_engine.h)) une esos kernels: guarda los pesos y
+todos los resultados intermedios en la GPU, recibe los tokens de un prompt y devuelve sus
+logits. `gpu_reference_test` lo compara con PyTorch, con los mismos límites que el de CPU:
+
+| Modelo | Mayor error en los logits | Relativo al mayor logit | Tokens iguales |
+|---|---:|---:|---|
+| El entrenado, 5 prompts | 1,2 · 10⁻⁵ | 8,3 · 10⁻⁷ | 201 de 201 |
+| Tres modelos mínimos con pesos al azar, 12 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 150 de 150 |
+
+Los tokens se comprueban con un solo forward sobre el prompt seguido de lo que generó PyTorch:
+en cada posición, el más probable tiene que ser el que PyTorch eligió. `profile_prefill` hace
+la misma pasada marcando con eventos CUDA cuándo termina cada operación.
 
 ## Benchmarks
 
@@ -222,6 +236,8 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `kernels_threads_bench` | Cuánto gana cada operación del motor al repartirse entre hilos, según las filas y la forma de repartir |
 | `engine_threads_bench` | Cuánto gana el motor entero con varios hilos, en el prefill y en el decode |
 | `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
+| `gpu_attention_bench` | Cuánto tarda la atención en la GPU según el largo de la secuencia, completa y con ventana |
+| `gpu_prefill_bench` | Cuánto tarda el primer token con el motor de GPU según el largo del prompt, y en qué operaciones se va |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -236,14 +252,16 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/kernels_threads_bench --csv results/<maquina>/kernels_threads.csv
 ./build/engine_threads_bench --csv results/<maquina>/engine_threads.csv
 ./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
+./build-cuda/gpu_attention_bench --csv results/<maquina>/gpu_attention.csv
+./build-cuda/gpu_prefill_bench --csv results/<maquina>/gpu_prefill.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de
 `models/tinystories`. Los de prefill, decode y operaciones miden el motor de dos maneras:
 `cpu_seq`, con las capas lineales en su forma directa, y `cpu_opt`, con la forma rápida. En
 `results/`, los archivos de esos benchmarks que terminan en `_opt` traen las dos series; los
-que no, son de antes de que existiera la forma rápida. Los tres últimos miden con 1, 2, 4...
-hilos, hasta los que tenga la máquina.
+que no, son de antes de que existiera la forma rápida. `pool_bench` y los dos que terminan en
+`_threads_bench` miden con 1, 2, 4... hilos, hasta los que tenga la máquina.
 
 Cada número es la mediana de 20 corridas tras 3 de calentamiento, y se reporta con mínimo,
 cuartiles y máximo. Los benchmarks del tokenizador, que tardan segundos por corrida, se corren con
@@ -314,6 +332,19 @@ La GELU gana 65 veces y la convolución 8,9; el LayerNorm, con un hilo de GPU po
 gana en ningún tamaño. Contando las copias casi nada gana: cada una cuesta unos 30 µs.
 Sumando sus kernels, un paso de decode daría 2,1 ms contra 0,54 de un hilo de CPU. Es el
 punto de partida: lo que la frena, y por dónde seguir, está en la entrada 11 de la bitácora.
+
+![Tiempo hasta el primer token según el largo del prompt, en CPU y en la primera versión de GPU](results/rtx3060ti/gpu_prefill.png)
+
+El prefill completo en la GPU, con la atención incluida y contando las copias: un prompt de 256
+tokens da su primer token en 22,5 ms, 1,48 veces más rápido que con los 16 hilos de CPU y 40 más
+que en su forma directa en un hilo. Empata con la CPU en 4 tokens y la mayor ventaja, 2,8 veces,
+la tiene con 32. Las capas lineales son el 77 % de ese tiempo y la atención, el 8.
+
+![Tiempo de la atención completa y con ventana de 128, en CPU y en GPU](results/rtx3060ti/gpu_attention_window.png)
+
+La atención sola, con la forma de los modelos grandes del enunciado: con 2 048 posiciones tarda
+54 ms en la GPU, 138 en la CPU con 16 hilos y 1,6 s en uno. Una ventana de 128 la hace 8,3 veces
+más rápida en la GPU, lo mismo que se ahorra en productos.
 
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.

@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <stdexcept>
-#include <string>
 
 #include "src/engine/cpu_kernels.h"
 #include "src/engine/cpu_mt_kernels.h"
@@ -201,20 +200,7 @@ std::vector<float> CpuEngine::run(const Token* tokens,
                                   Cache& cache,
                                   bool all_logits) const {
   const Config& config = weights_.config();
-  if (count <= 0) {
-    throw std::invalid_argument("hace falta al menos un token");
-  }
-  if (cache.pos + count > config.context) {
-    throw std::length_error("la secuencia tendria " + std::to_string(cache.pos + count) +
-                            " tokens y el contexto es de " + std::to_string(config.context));
-  }
-  for (int i = 0; i < count; ++i) {
-    if (tokens[i] >= config.vocab_size) {
-      throw std::invalid_argument("el token " + std::to_string(tokens[i]) +
-                                  " no esta en el vocabulario de " +
-                                  std::to_string(config.vocab_size));
-    }
-  }
+  check_sequence(config, tokens, count, cache.pos);
 
   const int d = config.d_model;
   const int first_pos = cache.pos;

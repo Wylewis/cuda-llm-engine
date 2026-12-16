@@ -2787,3 +2787,422 @@ Límites:
 - Repetir todo en la T4 de Colab, y mirar ahí el reloj.
 - Pasar el lazo de CPU de `launch_overhead_bench` a un archivo `.cpp`.
 - Medir en el servidor la primera petición tras un reposo.
+
+## 12. La atención en la GPU y el prefill completo
+
+- **Fecha:** 2026-12-15
+- **Benchmarks:** `gpu_attention_bench` y `gpu_prefill_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_attention.csv`](../results/rtx3060ti/gpu_attention.csv) y
+  [`gpu_prefill.csv`](../results/rtx3060ti/gpu_prefill.csv), en `results/rtx3060ti/`, y el de
+  control en [`gpu_prefill_control/`](../results/rtx3060ti/gpu_prefill_control)
+- **Figuras:** [`gpu_attention.png`](../results/rtx3060ti/gpu_attention.png),
+  [`gpu_attention_parts.png`](../results/rtx3060ti/gpu_attention_parts.png),
+  [`gpu_attention_window.png`](../results/rtx3060ti/gpu_attention_window.png),
+  [`gpu_prefill.png`](../results/rtx3060ti/gpu_prefill.png) y
+  [`gpu_prefill_ops.png`](../results/rtx3060ti/gpu_prefill_ops.png)
+
+### Pregunta
+
+Con la atención ya están en la GPU todas las operaciones del modelo, y el motor puede procesar
+un prompt entero ahí. ¿Da los mismos logits que PyTorch? ¿Cuánto tarda hasta el primer token
+frente a la CPU, y desde qué largo de prompt gana? ¿En qué se va ese tiempo? ¿Y cómo crece el
+costo de la atención con el largo de la secuencia, completa y con una ventana de 128?
+
+Es la versión `GPU-naive` de la atención y del prefill. Los pesos quedan en la GPU; por prompt
+suben los tokens y bajan los logits de la última posición. El paso de decode queda para el PR
+siguiente.
+
+### Qué esperaba
+
+Escrito antes de programar los kernels. La atención va en su forma más directa, en tres
+kernels que se pasan por la memoria global la matriz entera de puntajes, una fila por consulta
+y cabeza y una columna por clave:
+
+1. los puntajes, con un hilo por consulta, cabeza y clave, que hace los 64 productos;
+2. el softmax, con un hilo por consulta y cabeza, que recorre su fila tres veces;
+3. la mezcla, con un hilo por salida, que suma los valores por su parte.
+
+Los hilos de las claves que la consulta no atiende se lanzan igual y no hacen nada. Uso lo
+medido en la entrada 11: 7,2 µs por lanzamiento, 14,3 ps por producto cuando cada hilo lee su
+propia línea de memoria, y unos 0,8 ns por paso y por multiprocesador en un kernel de un hilo
+por fila. Los tiempos de CPU son los de las entradas 7, 9 y 10.
+
+- **Atención del modelo entrenado, 256 posiciones** (4 cabezas, 8,4 millones de productos sin
+  contar los enmascarados). Puntajes: entre 100 y 200 µs, porque dos claves vecinas están a
+  256 bytes. Softmax: entre 100 y 250 µs; son 1 024 hilos, 4 bloques, y a uno le tocan las 64
+  filas más largas. Mezcla: entre 10 y 30 µs, porque ahí los 32 hilos de un warp leen valores
+  seguidos. En total entre 220 y 480 µs. La CPU tarda 5,14 ms en un hilo y 0,79 con 16: entre
+  11 y 23 veces y entre 1,6 y 3,6.
+- **Con pocas posiciones** manda lanzar tres kernels: entre 22 y 25 µs con una, contra los 0,3
+  de la CPU. Con 16, cerca del empate (la CPU tarda 23 µs), y con 64 la GPU entre 3 y 6 veces
+  más rápida: el cruce, entre 16 y 64 posiciones.
+- **La forma de los modelos grandes del enunciado** (S4: `d_model` 1 024, 16 cabezas), con 2 048
+  posiciones: 2 150 millones de productos. Puntajes entre 30 y 60 ms, softmax entre 3 y 15 y
+  mezcla entre 3 y 15: de 36 a 90 ms. La CPU debería tardar 1,3 s en un hilo y unos 0,2 con 16:
+  la GPU, entre 15 y 36 veces y entre 2 y 5,5. La matriz de puntajes ocupa 268 MB.
+- **Con ventana de 128** y 2 048 posiciones hay 8 veces menos productos. En la CPU espero que
+  tarde 8 veces menos. En la GPU menos que eso, entre 4 y 7 veces, porque se lanzan igual los
+  67 millones de hilos de la matriz entera y 94 de cada 100 no hacen nada.
+- **Cómo crece con N.** La atención completa, con el cuadrado: de 1 024 a 2 048 posiciones,
+  entre 3,7 y 4,3 veces en las dos. Con ventana, en la CPU con N, 2 veces; en la GPU entre 2 y
+  3, por los hilos que no hacen nada, que siguen creciendo con el cuadrado.
+- **Prefill de 256 tokens.** La entrada 11 suma 20,9 ms sin la atención. Con ella, guardar
+  claves y valores y las dos copias: entre 21,5 y 24,5 ms. Contra los 34,5 de la CPU con 16
+  hilos, entre 1,4 y 1,6 veces; contra los 189 de `cpu_opt`, entre 7,7 y 8,8; contra los 887 de
+  `cpu_seq`, entre 36 y 41.
+- **Prompts más cortos,** contra la mejor CPU: con 128 tokens, 1,9 veces; con 64, 2,4; con 32,
+  entre 2,7 y 3,2; con 8, entre 1,4 y 1,9. Con un token la GPU pierde: entre 1,9 y 2,3 ms
+  contra 1,2. El cruce, entre 1 y 8 tokens.
+- **La suma de los kernels medidos solos es pesimista.** Los que tardan 7,2 µs no tardan eso en
+  la tarjeta: es lo que le cuesta al host lanzarlos. En el motor el host se adelanta mientras
+  corre un kernel largo, y esos lanzamientos quedan ya encolados. Espero que el prefill de un
+  token tarde entre 0 y 15 % menos que la suma, y el de 256 entre 0 y 2 %.
+- **En qué se va el prefill de 256:** las capas lineales entre 77 y 81 %, el LayerNorm 13 o 14,
+  la atención entre 6 y 12 y lo demás menos de 1.
+- **Los resultados.** En la emulación, los mismos logits bit a bit que el motor de CPU en su
+  forma directa. En la GPU, un error contra PyTorch de menos de 3 · 10⁻⁵ en los logits, 2 · 10⁻⁶
+  relativo al mayor, y los mismos tokens: en cada posición de las 17 secuencias de referencia el
+  más probable tiene que ser el que eligió PyTorch.
+
+### Qué se compara
+
+**La atención sola** (`gpu_attention_bench`), con las claves y los valores ya guardados. Dos
+formas: la del modelo entrenado, con lo que sale de su primera capa, y la de los modelos
+grandes del enunciado, con 16 cabezas, `d_model` 1 024 y valores al azar entre −1 y 1; esta
+última, completa y con ventana de 128.
+
+| Variante | Qué mide |
+|---|---|
+| `cpu_seq` | La atención en un hilo de CPU |
+| `cpu_mt` | Repartida entre 16 hilos, siempre, como en la entrada 10 |
+| `gpu_naive` | Los tres kernels, con los datos ya en la GPU |
+| `gpu_naive_scores`, `_softmax`, `_mix` | Cada uno de los tres, medido solo |
+| `gpu_naive_e2e` | Sube `qkv`, guarda claves y valores, corre la atención y baja la salida |
+
+«La mejor CPU» es la más rápida de las dos primeras.
+
+**El prefill entero** (`gpu_prefill_bench`), con el modelo entrenado y prompts de 1 a 256
+tokens: `cpu_seq`; `cpu_opt`, con las capas lineales rápidas en un hilo; `cpu_mt`, el motor de
+la entrada 10 con 2, 4, 8 y 16 hilos, que reparte cuando conviene; y `gpu_naive`. En la GPU
+cuenta todo, desde que los tokens están en el host hasta que los logits vuelven.
+
+`gpu_naive_op` es la misma pasada con un evento CUDA después de cada operación. Da cuánto tardó
+cada una dentro del modelo, con su espera anterior incluida, y no medida sola.
+
+Fijo en todo: lo mismo que en la entrada 11.
+
+### Cómo se midió
+
+Mediana de 20 corridas tras 3 de calentamiento. La GPU, con eventos CUDA, tras 500 ms de
+trabajo previo y con corridas de al menos 20 ms, como desde la entrada 11. Las operaciones
+dentro del prefill, con 20 pasadas marcadas. Dos corridas completas con la máquina en reposo; se
+versiona la segunda. En la misma corrida se comprueba que la GPU da lo mismo que la CPU, con
+10⁻⁵ de tolerancia relativa al mayor valor.
+
+```
+./build-cuda/gpu_attention_bench --csv results/rtx3060ti/gpu_attention.csv
+./build-cuda/gpu_prefill_bench --csv results/rtx3060ti/gpu_prefill.csv
+```
+
+Como control se repitió `gpu_kernels_bench`, de la entrada 11, en la misma tanda: está en
+`results/rtx3060ti/gpu_prefill_control/`. Antes hubo una tanda de exploración con 5 corridas,
+que no se versiona. Antes de la tanda definitiva se comprobó dos veces que no hubiera ningún
+juego abierto: CPU entre 1 y 2 % en promedio, con picos de 4 %, y la GPU en 0 %.
+
+### Resultado
+
+#### La GPU da lo mismo que PyTorch
+
+`gpu_reference_test` corre los 17 prompts de referencia en la GPU:
+
+| Modelo | Mayor error en los logits | Relativo al mayor logit | Tokens iguales |
+|---|---:|---:|---|
+| El entrenado, 5 prompts | 1,2 · 10⁻⁵ | 8,3 · 10⁻⁷ | 201 de 201 |
+| Con ventana, 4 prompts | 6,0 · 10⁻⁸ | 2,4 · 10⁻⁷ | 58 de 58 |
+| Angosto, 4 prompts | 4,5 · 10⁻⁸ | 2,0 · 10⁻⁷ | 40 de 40 |
+| Con filtro de 6, 4 prompts | 3,0 · 10⁻⁸ | 2,0 · 10⁻⁷ | 52 de 52 |
+
+El motor de CPU tenía 1,4 · 10⁻⁵ y 8,9 · 10⁻⁷ con el modelo entrenado: los dos se apartan de
+PyTorch lo mismo. Los tokens se comprueban con un solo forward sobre el prompt seguido de lo que
+generó PyTorch: en cada posición el más probable es el que eligió PyTorch.
+
+En la emulación los logits son idénticos bit a bit a los del motor de CPU. La atención sola se
+aparta de la CPU 1,8 · 10⁻⁷ como mucho, el 1,7 % de su tolerancia. `compute-sanitizer` no
+encontró errores de memoria en las pruebas de los kernels, del motor ni contra PyTorch.
+
+#### La atención sola
+
+Con la forma del modelo entrenado, 4 cabezas. Las tres últimas columnas, cuántas veces más rápida
+es la GPU; por debajo de 1 gana la CPU:
+
+| Posiciones | CPU, un hilo | CPU, 16 hilos | GPU | Contra un hilo | Contra la mejor CPU | Con copias |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0,294 µs | 86,8 µs | 22,2 µs | 0,01 | 0,01 | 0,00 |
+| 4 | 2,08 µs | 265 µs | 22,5 µs | 0,09 | 0,09 | 0,02 |
+| 16 | 23,6 µs | 269 µs | 26,7 µs | 0,88 | 0,88 | 0,25 |
+| 64 | 335 µs | 307 µs | 48,3 µs | 6,95 | 6,36 | 1,88 |
+| 256 | 5,22 ms | 812 µs | 305 µs | 17,12 | 2,66 | 1,59 |
+
+Con la forma de los modelos grandes, 16 cabezas, completa:
+
+| Posiciones | CPU, un hilo | CPU, 16 hilos | GPU | Contra un hilo | Contra la mejor CPU | Con copias |
+|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 364 µs | 312 µs | 42,6 µs | 8,55 | 7,32 | 1,80 |
+| 64 | 1,37 ms | 406 µs | 98,3 µs | 13,98 | 4,13 | 1,44 |
+| 128 | 5,43 ms | 789 µs | 243 µs | 22,33 | 3,24 | 1,49 |
+| 256 | 21,1 ms | 2,28 ms | 772 µs | 27,38 | 2,96 | 1,80 |
+| 512 | 85,6 ms | 8,31 ms | 3,25 ms | 26,37 | 2,56 | 2,01 |
+| 1 024 | 347 ms | 33,4 ms | 12,7 ms | 27,27 | 2,62 | 2,27 |
+| 2 048 | 1,59 s | 138 ms | 54,4 ms | 29,20 | 2,53 | 2,35 |
+
+![Tiempo de la atención completa con d_model 1024 y 16 cabezas, en CPU y en GPU](../results/rtx3060ti/gpu_attention.png)
+
+Y con ventana de 128:
+
+| Posiciones | CPU, un hilo | CPU, 16 hilos | GPU | Contra un hilo | Contra la mejor CPU | Con copias |
+|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 15,8 ms | 1,76 ms | 527 µs | 29,96 | 3,33 | 1,76 |
+| 512 | 36,8 ms | 3,73 ms | 1,32 ms | 27,93 | 2,84 | 1,73 |
+| 1 024 | 79,1 ms | 7,83 ms | 2,92 ms | 27,08 | 2,68 | 1,63 |
+| 2 048 | 163 ms | 15,9 ms | 6,59 ms | 24,78 | 2,42 | 1,50 |
+
+#### En qué se va la atención
+
+| `d_model` | Ventana | Posiciones | Puntajes | Softmax | Mezcla | Puntajes, por producto | Mezcla, por producto | Softmax, por clave |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | no | 256 | 126 µs | 156 µs | 24,0 µs | 15,0 ps | 2,9 ps | 1 184 ps |
+| 1 024 | no | 256 | 489 µs | 191 µs | 102 µs | 14,5 ps | 3,0 ps | 364 ps |
+| 1 024 | no | 512 | 1,92 ms | 967 µs | 421 µs | 14,3 ps | 3,1 ps | 460 ps |
+| 1 024 | no | 1 024 | 7,54 ms | 3,70 ms | 1,73 ms | 14,0 ps | 3,2 ps | 441 ps |
+| 1 024 | no | 2 048 | 31,6 ms | 16,7 ms | 7,15 ms | 14,7 ps | 3,3 ps | 498 ps |
+| 1 024 | 128 | 2 048 | 3,77 ms | 2,22 ms | 689 µs | 14,5 ps | 2,7 ps | 546 ps |
+
+![Tiempo de cada uno de los tres kernels de la atención en la GPU](../results/rtx3060ti/gpu_attention_parts.png)
+
+Los puntajes y la mezcla hacen los mismos productos y leen las mismas cantidades de datos. La
+diferencia es qué leen los 32 hilos de un warp en el mismo momento: en los puntajes, 32 claves
+distintas, a 256 bytes una de otra; en la mezcla, 32 valores seguidos. El producto cuesta entre
+14,0 y 15,0 ps en un caso y entre 2,7 y 3,3 en el otro: de 4,4 a 5,5 veces menos.
+
+El softmax no hace productos y se lleva entre la cuarta parte y la mitad del tiempo. Los tres kernels medidos
+por separado suman entre 0,99 y 1,04 veces lo que tardan juntos.
+
+#### La ventana y el largo
+
+Cuántas veces menos tarda con ventana de 128 que completa:
+
+| Posiciones | Productos | CPU, un hilo | CPU, 16 hilos | GPU | Puntajes | Softmax | Mezcla |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 1,34 | 1,34 | 1,30 | 1,47 | 1,34 | 1,93 | 1,45 |
+| 512 | 2,29 | 2,33 | 2,23 | 2,46 | 2,27 | 2,95 | 2,65 |
+| 1 024 | 4,27 | 4,39 | 4,27 | 4,36 | 4,16 | 4,53 | 5,15 |
+| 2 048 | 8,26 | 9,73 | 8,64 | 8,26 | 8,40 | 7,53 | 10,37 |
+
+Cuántas veces más tarda al duplicar el largo, con `d_model` 1 024:
+
+| | 128 a 256 | 256 a 512 | 512 a 1 024 | 1 024 a 2 048 |
+|---|---:|---:|---:|---:|
+| CPU, un hilo, completa | 3,89 | 4,05 | 4,06 | 4,57 |
+| CPU, un hilo, ventana |  | 2,33 | 2,15 | 2,06 |
+| CPU, 16 hilos, completa | 2,89 | 3,64 | 4,02 | 4,12 |
+| CPU, 16 hilos, ventana |  | 2,13 | 2,10 | 2,04 |
+| GPU, completa | 3,17 | 4,20 | 3,93 | 4,27 |
+| GPU, ventana |  | 2,50 | 2,22 | 2,26 |
+| GPU, puntajes, completa | 3,80 | 3,93 | 3,92 | 4,20 |
+| GPU, puntajes, ventana |  | 2,33 | 2,14 | 2,08 |
+| GPU, softmax, completa | 2,06 | 5,05 | 3,83 | 4,51 |
+| GPU, softmax, ventana |  | 3,31 | 2,49 | 2,72 |
+| GPU, mezcla, completa | 4,44 | 4,12 | 4,12 | 4,12 |
+| GPU, mezcla, ventana |  | 2,26 | 2,12 | 2,05 |
+
+![Tiempo de la atención completa y con ventana de 128, en CPU y en GPU](../results/rtx3060ti/gpu_attention_window.png)
+
+Con los dos ejes logarítmicos la atención completa sube con pendiente 2 y la de ventana, desde
+256 posiciones, con pendiente 1.
+
+Con la ventana, 94 de cada 100 hilos de los puntajes no hacen nada, y no se nota: el producto
+cuesta 14,5 ps con ventana y 14,7 sin ella.
+
+#### El prefill entero
+
+| Tokens | `cpu_seq` | `cpu_opt` | La mejor CPU | Hilos | GPU | Contra la mejor CPU | GPU, por token |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3,61 ms | 1,36 ms | 1,35 ms | 16 | 2,22 ms | 0,61 | 2,22 ms |
+| 2 | 6,89 ms | 1,97 ms | 1,96 ms | 16 | 2,23 ms | 0,88 | 1,12 ms |
+| 4 | 13,6 ms | 2,28 ms | 2,28 ms | 1 | 2,28 ms | 1,00 | 570 µs |
+| 8 | 27,3 ms | 4,26 ms | 3,81 ms | 16 | 2,37 ms | 1,61 | 296 µs |
+| 16 | 54,1 ms | 8,44 ms | 6,45 ms | 2 | 2,93 ms | 2,20 | 183 µs |
+| 32 | 109 ms | 17,2 ms | 10,7 ms | 4 | 3,82 ms | 2,81 | 119 µs |
+| 64 | 218 ms | 37,6 ms | 15,2 ms | 8 | 6,37 ms | 2,38 | 99,5 µs |
+| 128 | 439 ms | 81,9 ms | 22,0 ms | 8 | 11,9 ms | 1,84 | 93,1 µs |
+| 256 | 891 ms | 186 ms | 33,4 ms | 16 | 22,5 ms | 1,48 | 88,0 µs |
+
+![Tiempo hasta el primer token según el largo del prompt, en CPU y en la primera versión de GPU](../results/rtx3060ti/gpu_prefill.png)
+
+La GPU tarda casi lo mismo con 1 token que con 8: 2,22 y 2,37 ms. Empata con la CPU con 4 tokens
+y le saca la mayor ventaja con 32, 2,81 veces. Con 256 tokens cada token cuesta 88 µs.
+
+#### En qué se va el prefill
+
+Microsegundos por operación, sumando las 6 capas:
+
+| Operación | 1 token | 8 tokens | 32 tokens | 64 tokens | 128 tokens | 256 tokens | Parte con 256 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `fc2` | 852 | 867 | 865 | 1 691 | 3 335 | 5 833 | 25,7 % |
+| `fc1` | 239 | 238 | 864 | 1 488 | 2 934 | 5 646 | 24,9 % |
+| `qkv` | 242 | 240 | 653 | 1 277 | 2 307 | 4 380 | 19,3 % |
+| `proj` | 270 | 257 | 241 | 443 | 854 | 1 473 | 6,5 % |
+| LayerNorm | 467 | 567 | 926 | 1 053 | 1 595 | 3 083 | 13,6 % |
+| Atención: puntajes | 33 | 60 | 78 | 101 | 288 | 763 | 3,4 % |
+| Atención: softmax | 27 | 33 | 80 | 173 | 411 | 939 | 4,1 % |
+| Atención: mezcla | 37 | 28 | 40 | 45 | 67 | 151 | 0,7 % |
+| Suma | 143 | 112 | 141 | 79 | 80 | 92 | 0,4 % |
+| Embeddings, convolución, GELU y guardar claves y valores | 109 | 111 | 95 | 119 | 105 | 124 | 0,5 % |
+| Logits | 39 | 39 | 39 | 39 | 39 | 39 | 0,2 % |
+| Copias | 94 | 95 | 136 | 97 | 110 | 111 | 0,5 % |
+| Todo, con marcas | 2 593 | 2 674 | 4 128 | 6 624 | 12 146 | 22 654 | 100 % |
+| Todo, sin marcas | 2 217 | 2 367 | 3 821 | 6 368 | 11 923 | 22 528 | |
+
+![En qué se va el prefill en la GPU, sumando las 6 capas](../results/rtx3060ti/gpu_prefill_ops.png)
+
+Con 256 tokens las capas lineales, con los logits, son el 76,7 %; el LayerNorm, el 13,6; la
+atención, el 8,2.
+
+Las marcas cuestan: con un token la pasada marcada tarda 376 µs más, un 17 %, y con 256 tokens
+126 µs, un 0,6 %.
+
+#### La suma de los kernels medidos solos
+
+| Filas | Operaciones de la entrada 11 | Atención | Guardar claves y valores | Suma | Prefill entero | Entero / suma |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 2,09 ms | 0,13 ms | 0,04 ms | 2,26 ms | 2,22 ms | 0,979 |
+| 4 | 2,15 ms | 0,14 ms | 0,04 ms | 2,33 ms | 2,28 ms | 0,978 |
+| 16 | 2,75 ms | 0,16 ms | 0,04 ms | 2,95 ms | 2,93 ms | 0,992 |
+| 64 | 6,03 ms | 0,29 ms | 0,04 ms | 6,37 ms | 6,37 ms | 1,000 |
+| 256 | 20,80 ms | 1,83 ms | 0,04 ms | 22,68 ms | 22,53 ms | 0,993 |
+
+#### Controles y dispersión
+
+`gpu_kernels_bench` contra la entrada 11: los kernels de GPU cambiaron 0,23 % en la fila típica y
+1,8 % en la peor. El motor de CPU contra las entradas 9 y 10: `cpu_seq` cambia entre 0,5 y 3,3 %
+en el prefill; `cpu_opt`, entre −1,7 y +10 %, lo peor con un token; con 8 y 16 hilos, entre −3,2
+y +9,6 %.
+
+En los últimos 45 segundos de la tanda, cuando ya solo corría el control, otro programa empezó a
+usar la GPU. La atención y el prefill habían terminado dos minutos y medio antes. Las filas del
+control medidas en ese rato coinciden con las de la primera corrida: ninguna cambia más de 5,6 %.
+
+| Variante | Rango entre cuartiles, típico | El peor | Entre corridas, típico | El peor |
+|---|---:|---:|---:|---:|
+| Atención, `gpu_naive` | 0,12 % | 2,1 % | 0,30 % | 8,9 % |
+| Atención, `cpu_seq` | 0,73 % | 2,1 % | 0,30 % | 2,3 % |
+| Atención, `cpu_mt` | 2,31 % | 14,5 % | 1,10 % | 3,3 % |
+| Prefill, `gpu_naive` | 0,49 % | 1,0 % | 0,26 % | 0,7 % |
+| Prefill, `cpu_opt` | 4,19 % | 6,6 % | 1,65 % | 5,5 % |
+| Prefill, `cpu_mt` | 3,57 % | 13,9 % | 2,57 % | 18,8 % |
+| Prefill, `gpu_naive_op` | 8,39 % | 517 % | 0,68 % | 153 % |
+
+#### Lo que salió mal
+
+- **Las operaciones cortas dentro del prefill no se pueden leer una por una.** Los embeddings,
+  que son un solo kernel, dieron 12,8 µs con 32 tokens y 32 µs con 8 y con 64, con un rango entre
+  cuartiles de cinco veces la mediana. El tiempo entre dos marcas seguidas cae en una operación o
+  en la de al lado. Las que suman más de 200 µs sí repiten: entre una corrida completa y la otra
+  cambian 0,4 % en el caso típico y 2,3 en el peor. Las de menos, hasta 2,5 veces.
+- **La primera figura de la ventana no mostraba la pendiente.** Con largos de 128 a 2 048 la
+  figura salía con el eje horizontal lineal. Agregué 32 y 64 posiciones antes de la tanda
+  definitiva.
+- **Las pruebas en emulación tardaban minutos en esta máquina.** La emulación usa un hilo de CPU
+  por cada hilo del bloque. Con bloques de 256 la prueba del motor tardó 283 s; con bloques de
+  32, 9. Ningún kernel depende de ese tamaño, así que la emulación usa 32. Con `nvcc` siguen
+  siendo 256, que es lo que se midió.
+- **En la emulación no entra la prueba completa.** Aun así, ahí se prueban secuencias de hasta 40
+  tokens del modelo entrenado, y los dos prompts más largos solo con `nvcc`.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Atención, 256 posiciones | de 220 a 480 µs | 305 µs |
+| Puntajes, softmax y mezcla | de 100 a 200, de 100 a 250 y de 10 a 30 µs | 126, 156 y 24 µs |
+| Contra un hilo y contra 16 | de 11 a 23 y de 1,6 a 3,6 veces | 17,1 y 2,66 |
+| Con una posición | de 22 a 25 µs | 22,2 µs |
+| Cruce con la CPU | entre 16 y 64 posiciones; con 64, de 3 a 6 veces | 0,88 con 16 y 6,36 con 64 |
+| `d_model` 1 024, 2 048 posiciones | de 36 a 90 ms | 54,4 ms |
+| Puntajes, softmax y mezcla | de 30 a 60, de 3 a 15 y de 3 a 15 ms | 31,6, 16,7 y 7,15 ms |
+| La CPU, en un hilo y con 16 | 1,3 s y unos 0,2 | 1,59 s y 0,138 |
+| Contra un hilo y contra 16 | de 15 a 36 y de 2 a 5,5 veces | 29,2 y 2,53 |
+| Con ventana, en la CPU | 8 veces menos | 9,7 en un hilo y 8,6 con 16 |
+| Con ventana, en la GPU | de 4 a 7 veces menos | 8,3 |
+| De 1 024 a 2 048, completa | de 3,7 a 4,3 veces | 4,27 en la GPU y 4,57 en un hilo de CPU |
+| De 1 024 a 2 048, con ventana | 2 en la CPU y de 2 a 3 en la GPU | 2,06 y 2,26 |
+| Prefill de 256 tokens | de 21,5 a 24,5 ms | 22,5 ms |
+| Contra la mejor CPU, `cpu_opt` y `cpu_seq` | de 1,4 a 1,6, de 7,7 a 8,8 y de 36 a 41 veces | 1,48, 8,27 y 39,6 |
+| Prefill de 128, 64, 32 y 8 tokens | 1,9, 2,4, de 2,7 a 3,2 y de 1,4 a 1,9 veces | 1,84, 2,38, 2,81 y 1,61 |
+| Prefill de un token | de 1,9 a 2,3 ms; pierde contra 1,2 | 2,22 ms contra 1,35 |
+| Cruce del prefill | entre 1 y 8 tokens | empate con 4 |
+| El prefill frente a la suma de sus kernels | de 0 a 15 % menos con un token y de 0 a 2 con 256 | 2,1 y 0,7 % menos |
+| Reparto: lineales, LayerNorm, atención y resto | de 77 a 81, 13 o 14, de 6 a 12 y menos de 1 % | 76,7, 13,6, 8,2 y 1,4 % |
+| Error contra PyTorch | menos de 3 · 10⁻⁵ y 2 · 10⁻⁶; los mismos tokens | 1,2 · 10⁻⁵ y 8,3 · 10⁻⁷; todos iguales |
+
+- **El motor de GPU funciona y da lo mismo que PyTorch:** 351 tokens de 351 en los cuatro
+  modelos, con el mismo error que el motor de CPU.
+- **Con esta primera versión la GPU ya gana en el prefill desde 8 tokens,** pero por poco: 1,48
+  veces contra los 16 hilos de CPU con 256. Es 39,6 veces más rápida que la CPU en su forma
+  directa.
+- **Que los hilos de un warp lean juntos vale unas 5 veces.** En la entrada 11 dije que eso era
+  lo que frenaba a la capa lineal, sin comprobarlo. La atención lo muestra: dos kernels con los
+  mismos productos, uno con lecturas separadas y otro con lecturas seguidas, a 14,7 y 3,3 ps. La
+  capa lineal está en 14,3, del lado malo, y se lleva el 77 % del prefill.
+- **Lo medido se pudo prever.** El costo por producto de la entrada 11 predijo el de los
+  puntajes, y la suma de los kernels medidos solos predice el prefill entero con 2 % de error o
+  menos. Sirve para estimar cada optimización antes de hacerla.
+- **El softmax es lo peor aprovechado de la atención.** Con `d_model` 1 024 y 2 048 posiciones
+  cuesta 498 ps por clave, lo mismo que 34 productos de los puntajes, y no hace más que
+  recorrerla tres veces.
+- **La ventana rinde lo que promete.** 8,3 veces menos tiempo con 2 048 posiciones, los mismos
+  8,3 que hay de menos en productos.
+
+En qué me equivoqué:
+
+- **Los hilos que no hacen nada son casi gratis.** Esperaba que lanzar los 67 millones de la
+  matriz entera se comiera parte de lo que ahorra la ventana.
+- **El softmax grande tardó más de lo previsto,** 16,7 ms contra 15 como mucho. Si el costo de un
+  hilo por fila del LayerNorm se repartiera entre los 38 multiprocesadores serían 68 ps por
+  valor, y son 498. No sé por qué. Mi sospecha, sin comprobar, es la caché: cada hilo recorre tres
+  veces su fila, a 8 KB de la de su vecino, y entre una vuelta y la otra los demás hilos pueden
+  haber desalojado lo que leyó.
+- **Las lineales quedaron apenas debajo de lo que dije,** 76,7 %, y el resto apenas arriba.
+
+Qué significa para el proyecto:
+
+- **El orden de las optimizaciones queda confirmado.** Primero la capa lineal con lecturas
+  seguidas: si su producto bajara de 14,3 a 3,3 ps, el prefill de 256 tokens pasaría de 22,5 a
+  unos 9 ms. Después el LayerNorm. La atención, con 8 %, viene más tarde en este modelo.
+- **También en los modelos grandes.** Con `d_model` 1 024 y 2 048 posiciones, las cuatro matrices
+  de una capa son 25 800 millones de productos: a 14,3 ps, unos 370 ms por capa, contra 54 de la
+  atención. Es una cuenta, no una medición.
+- **La matriz de puntajes en memoria ya pesa:** 268 MB para 2 048 posiciones y 16 cabezas, por
+  una sola secuencia. Para 16 a la vez serían 4,3 GB, más de la mitad de la tarjeta, antes de
+  contar los pesos y el KV cache. La atención fusionada, que no la guarda, va a hacer falta por
+  memoria además de por tiempo.
+- **El servidor puede hacer el prefill en la GPU** salvo para prompts de menos de 4 tokens.
+
+Límites:
+
+- Una sola tarjeta, bajo WSL 2. Falta la T4.
+- El prefill, solo con el modelo entrenado, hasta 256 tokens. Los modelos grandes están medidos
+  solo en la atención, con valores al azar.
+- Las lecturas seguidas o separadas son la diferencia principal entre los dos kernels, pero no la
+  única: en la mezcla hay menos hilos y cada uno hace más pasos.
+- El softmax medido solo se aplica una y otra vez sobre su resultado.
+- Una petición por vez. La comparación con PyTorch es de resultados; la de tiempos viene después.
+
+### Siguiente
+
+- El KV cache y el paso de decode en la GPU, y con ellos la generación completa.
+- La capa lineal con la matriz traspuesta, para que cada warp lea valores seguidos.
+- El LayerNorm con un bloque por fila.
+- La atención fusionada en un kernel, sin la matriz de puntajes en memoria.
+- Mirar el softmax con contadores, en la T4 de Colab.
