@@ -37,3 +37,8 @@ run[0-9]*/
 # Sistema
 .DS_Store
 Thumbs.db
+
+# El reporte armado y sus pasos intermedios: salen de report/build.py
+report/report.md
+report/report.typ
+report/report.pdf

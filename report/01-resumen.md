@@ -1,0 +1,28 @@
+# Resumen
+
+TinyLLM lleva un texto desde los bytes hasta la respuesta de un modelo de lenguaje, con todo escrito desde
+cero en C++ y CUDA: el tokenizador, el motor, la elección del próximo token y un servidor que atiende a muchos
+clientes con una sola GPU. El modelo es un transformer de 5,08 millones de parámetros, entrenado con cuentos
+cortos en inglés. El motor da los mismos 351 tokens que PyTorch en los 17 prompts de referencia.
+
+Todo se midió en una RTX 3060 Ti con un Ryzen 7 3700X, de 8 núcleos y 16 hilos. «CPU directa» es la versión
+más simple en un hilo; «mejor CPU», la más rápida de las que se escribieron, con la mejor cantidad de hilos.
+
+{{tabla resumen}}
+
+El servidor, con clientes que mandan una petición tras otra:
+
+{{tabla servidor}}
+
+**El veredicto, en cuatro frases:**
+
+- **La GPU conviene cuando tiene mucho trabajo por cada kernel que se lanza.** Lanzar uno cuesta 7 µs aunque no
+  haga nada, y un paso de una sola secuencia es casi todo eso.
+- **La primera versión correcta no alcanza.** En el prefill de 256 tokens le ganaba a la CPU por 1,5 veces, y en
+  el paso de decode perdía. Optimizada gana por 10,7 y por 2,6.
+- **Agrupar peticiones es lo que hace rendir a la tarjeta.** Con 64 secuencias en un mismo paso salen 32 veces más
+  tokens por segundo que haciéndolas de a una.
+- **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
+
+Todavía faltan tres cosas que pide el enunciado: las mediciones en la T4 de Colab, la comparación de tiempos
+con PyTorch y los perfiles con Nsight. El capítulo 9 dice qué falta y por qué.
