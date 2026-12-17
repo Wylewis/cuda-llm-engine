@@ -3,6 +3,7 @@ los CSV de results/ y la bitacora completa.
 
     pip install typst
     python3 report/build.py
+    python3 report/build.py --tabla pytorch    escribe una sola tabla
 
 Necesita pandoc en el PATH. En los capitulos, una linea {{tabla NOMBRE}} se
 reemplaza por la tabla de ese nombre, que arma una funcion de aqui: ningun
@@ -261,6 +262,113 @@ def table_large():
     )
 
 
+# Cada caso de bench_torch.py con los parametros del mismo caso en el motor.
+SCENARIOS = (
+    ("S1", "Un token más, modelo entrenado", "batch 1, context 32", "batch=1 context=32"),
+    ("S1", "Un token más, modelo entrenado", "batch 1, context 256", "batch=1 context=256"),
+    ("S2", "Un token más, modelo grande", "batch 1, context 2048", "batch=1 context=2048"),
+    ("S2", "Un token más, modelo grande", "batch 16, context 2048", "batch=16 context=2048"),
+    ("S3", "Primer token, modelo grande", "prompt 512", "tokens=512"),
+    ("S3", "Primer token, modelo grande", "prompt 2048", "tokens=2048"),
+    ("S4", "Atención completa", "N 512, full causal", "tokens=512 window=0"),
+    ("S4", "Atención completa", "N 1024, full causal", "tokens=1024 window=0"),
+    ("S4", "Atención completa", "N 2048, full causal", "tokens=2048 window=0"),
+    ("S4", "Atención con ventana de 128", "N 512, window 128", "tokens=512 window=128"),
+    ("S4", "Atención con ventana de 128", "N 1024, window 128", "tokens=1024 window=128"),
+    ("S4", "Atención con ventana de 128", "N 2048, window 128", "tokens=2048 window=128"),
+    ("S5", "Elegir con top-p", "top-p 0.9, vocab 1024, batch 1", "batch=1"),
+    ("S5", "Elegir con top-p", "top-p 0.9, vocab 1024, batch 64", "batch=64"),
+    ("S6", "Aprender 768 merges", "HF tokenizers BPE, vocab 1024, 22.1 MB", "merges=768"),
+    (
+        "S7",
+        "Servidor con 16 clientes",
+        "16 clients, prompt 64, 64 new tokens",
+        "clients=16 prompt=64 generated=64",
+    ),
+)
+
+CASE_NAMES = {
+    "batch": "lote",
+    "context": "contexto",
+    "tokens": "largo",
+}
+
+
+def load_torch(name):
+    """{(escenario, caso, modo): mediana} de un CSV de bench_torch.py."""
+    with open(ROOT / "results" / MACHINE / f"{name}.csv", encoding="utf-8", newline="") as file:
+        return {
+            (row["scenario"], row["case"], row["mode"]): float(row["median"])
+            for row in csv.DictReader(file)
+        }
+
+
+def scoreboard():
+    """Una fila por caso: los tiempos en microsegundos, los de S7 por token."""
+    engine, torch = load("scoreboard"), load_torch("torch_scoreboard")
+    rows = []
+    for scenario, name, case, params in SCENARIOS:
+        pairs = dict(part.split("=") for part in params.split())
+        # bench_torch.py da milisegundos y, en S7, tokens por segundo.
+        as_us = (lambda value: 1e6 / value) if scenario == "S7" else (lambda value: 1e3 * value)
+        times_us = {
+            mode: as_us(torch[scenario, case, mode])
+            for mode in ("eager", "compiled", "cpu")
+            if (scenario, case, mode) in torch
+        }
+        size = {"S6": "22,1 MB de texto", "S7": "prompt 64, 64 nuevos"}.get(scenario) or ", ".join(
+            f"{CASE_NAMES[key]} {whole(int(value))}"
+            for key, value in pairs.items()
+            if key in CASE_NAMES
+        )
+        rows.append(
+            {
+                "scenario": scenario,
+                "name": name,
+                "size": size,
+                "engine": median(engine, "engine", scenario=scenario, **pairs),
+                "torch": times_us.get("eager", times_us.get("cpu")),
+                "compiled": times_us.get("compiled"),
+            }
+        )
+    return rows
+
+
+def table_torch():
+    """La tabla de escenarios: el motor, PyTorch tal cual y compilado."""
+    rows = []
+    for row in scoreboard():
+        show = duration
+        if row["scenario"] == "S7":
+            show = lambda us: whole(1e6 / us) + " tokens/s"  # noqa: E731
+        theirs = [row["torch"], row["compiled"] or math.inf]
+        rows.append(
+            [row["scenario"], row["name"], row["size"], show(row["engine"]), show(row["torch"])]
+            + [show(row["compiled"]) if row["compiled"] else "—"]
+            + [number(row["torch"] / row["engine"], 2), number(min(theirs) / row["engine"], 2)]
+        )
+    header = ["", "Qué se mide", "Tamaño", "Motor", "PyTorch", "Compilado"]
+    return table([*header, "PyTorch / motor", "El mejor de los dos / motor"], rows, left=3)
+
+
+def table_torch_kernels():
+    ours, torch = load("gpu_linear_cool"), load("torch_kernels")
+    rows = []
+    names = {"fc1": "256 a 1\u00a0024", "fc2": "1\u00a0024 a 256", "big": "1\u00a0024 a 4\u00a0096"}
+    for shape, count in (("fc1", 1), ("fc1", 256), ("fc2", 1), ("fc2", 256), ("big", 1), ("big", 2048)):
+        case = {"shape": shape, "rows": count}
+        best = min(median(ours, v, **case) for v in ("warp", "tiled", "registers"))
+        theirs = median(torch, "torch_linear", **case)
+        width, out = {"fc1": (256, 1024), "fc2": (1024, 256), "big": (1024, 4096)}[shape]
+        flop = 2 * count * width * out
+        rows.append(
+            [names[shape], whole(count), duration(best), duration(theirs), number(theirs / best, 2)]
+            + [whole(flop / best / 1e3), whole(flop / theirs / 1e3)]
+        )
+    header = ["Capa lineal", "Filas", "Motor", "PyTorch", "PyTorch / motor"]
+    return table([*header, "Motor, GFLOP/s", "PyTorch, GFLOP/s"], rows)
+
+
 def table_continuous():
     data = load("server")
     rows = []
@@ -323,6 +431,8 @@ def table_sampling():
 
 TABLES = {
     "resumen": table_summary,
+    "pytorch": table_torch,
+    "pytorch_kernels": table_torch_kernels,
     "prefill": table_prefill,
     "decode": table_decode,
     "lineal": table_linear,
@@ -355,6 +465,9 @@ def link_to_repository(text):
 
 
 def main():
+    if sys.argv[1:2] == ["--tabla"]:
+        print(TABLES[sys.argv[2]]())
+        return
     parts = []
     for chapter in sorted(REPORT.glob("[0-9][0-9]-*.md")):
         parts.append(expand(chapter.read_text(encoding="utf-8")))

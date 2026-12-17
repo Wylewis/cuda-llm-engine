@@ -355,3 +355,8 @@ for csv in results/*/scale.csv; do
     --xlabel "tokens que ya hay en el contexto"
   rm -f "$both"
 done
+
+for csv in results/*/scoreboard.csv; do
+  [ -e "$csv" ] || continue
+  python3 bench/plot_scoreboard.py --out "$(dirname "$csv")/scoreboard.png"
+done

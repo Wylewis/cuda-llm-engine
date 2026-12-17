@@ -4,10 +4,8 @@
 
 | Qué | Por qué no está |
 |---|---|
-| Las mediciones en la T4 y el cuaderno de Colab | Falta una sesión de Colab |
-| Los tiempos de PyTorch y la tabla de escenarios S1 a S7 | Falta correr `bench_torch.py`, en las dos máquinas |
-| La comparación con `tokenizers` de Hugging Face | No llegó a correrse en la PC |
-| Las líneas de tiempo de Nsight y el roofline | Necesitan los puntos anteriores |
+| Las mediciones en la T4 y el cuaderno de Colab | Se decidió hacer todo en una sola máquina, con una RTX 3060 Ti. PyTorch y el motor se comparan ahí, en iguales condiciones |
+| Las líneas de tiempo de Nsight y el roofline | Son lo que sigue |
 
 ## Límites de lo medido
 
@@ -17,6 +15,7 @@
 
 ## Lo que conviene hacer después
 
+1. **Cuadrados más grandes en la capa lineal y en la atención,** donde está toda la diferencia con PyTorch.
 1. **Juntar los prefill** de las peticiones que entran en la misma vuelta: son el 40 % del tiempo con 64 clientes.
 2. **No reescribir los tramos del texto** que un merge no cambia: reescribir es el 81 % del entrenamiento del tokenizador.
 3. **No dejar que la tarjeta baje el reloj** entre peticiones, o medir cuánto le cuesta a la primera que llega.

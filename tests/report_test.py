@@ -38,6 +38,11 @@ class ReportTest(unittest.TestCase):
         # Una tabla que nadie usa es codigo de mas.
         self.assertEqual(used, set(build.TABLES))
 
+    def test_readme_has_the_current_scoreboard(self):
+        # La tabla del README se pega a mano: tiene que ser la que dan los datos.
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(build.table_torch(), readme)
+
     def test_links_and_figures_exist(self):
         for chapter in CHAPTERS:
             text = chapter.read_text(encoding="utf-8")

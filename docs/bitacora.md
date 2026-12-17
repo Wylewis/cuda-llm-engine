@@ -4340,3 +4340,143 @@ Con ventana y con otros tamaños:
 - Repartir las claves de una consulta entre más bloques, para el decode con contextos largos.
 - Elegir entre `warp` y `registers` mirando también cuántas entradas tiene la capa: la regla salió de capas chicas.
 - Comparar con PyTorch, que usa los mismos pesos.
+
+## 23. Contra PyTorch
+
+- **Fecha:** 2026-12-16
+- **Benchmarks:** `scoreboard_bench`, `torch_scoreboard.sh` y `torch_kernels.py`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`scoreboard.csv`](../results/rtx3060ti/scoreboard.csv), [`torch_scoreboard.csv`](../results/rtx3060ti/torch_scoreboard.csv), [`torch_cpu.csv`](../results/rtx3060ti/torch_cpu.csv),
+  [`torch_kernels.csv`](../results/rtx3060ti/torch_kernels.csv) y [`gpu_linear_cool.csv`](../results/rtx3060ti/gpu_linear_cool.csv), que es la capa lineal de la entrada 14 medida en frío
+- **Figura:** [`scoreboard.png`](../results/rtx3060ti/scoreboard.png)
+
+### Pregunta
+
+Los siete escenarios del enunciado, con los mismos pesos, la misma precisión y la misma tarjeta. ¿Dónde gana el motor, dónde
+gana PyTorch, y por qué?
+
+### Qué esperaba
+
+Los tiempos de PyTorch de los siete escenarios ya los había visto en una primera corrida, con la tarjeta posiblemente caliente, así que
+aquí no cuentan como predicción. Escrito antes de repetirla en frío y antes de medir el servidor con esa carga y los kernels
+sueltos de PyTorch:
+
+- **En frío PyTorch mejora solo donde calienta la tarjeta:** el prefill de 2 048 tokens, de 140 a entre 110 y 130 ms. Los demás, igual.
+- **El servidor (S7) con 16 clientes, prompts de 64 tokens y 64 tokens nuevos:** entre 11 000 y 13 500 tokens por segundo contra unos
+  2 500, de 4 a 5 veces más.
+- **La capa lineal grande, con 2 048 filas:** PyTorch llama a cuBLAS. Espero entre 2 y 4 ms contra los 8,3 nuestros. Es lo que explicaría
+  el prefill, que es casi todo producto de matrices.
+- **La misma capa con una sola fila:** al revés. Espero entre 50 y 80 µs contra 43, porque ahí cuenta lo que cuesta cada llamada.
+- **Lo que cuesta una operación mínima en PyTorch:** entre 10 y 20 µs contra los 7 de lanzar un kernel desde C++. Con unas 25 por
+  capa, explicaría por qué pierde el decode del modelo chico.
+- **La atención completa:** PyTorch tiene un kernel propio que trabaja por bloques de consultas y claves, y reutiliza cada clave. El nuestro
+  la lee una vez por cada grupo de 8 consultas. Con ventana PyTorch usa otro camino, con la máscara entera, y por eso pierde.
+
+### Cómo se midió
+
+Los dos con los mismos pesos, en FP32, sobre la misma tarjeta. `scoreboard_bench` mide los casos tal como los define `bench_torch.py`: los mismos
+tamaños, con la elección del token incluida, y en el servidor 16 clientes con un prompt de 64 tokens que piden 64 más. Compara
+además los logits con los de la CPU en la misma corrida; que son los de PyTorch lo comprueban `gpu_reference_test` y la entrada 22.
+
+PyTorch es el 2.5.1 con CUDA 12.1, con el script del curso sin tocar. `torch_scoreboard.sh` lo corre escenario por escenario y deja enfriar la
+tarjeta antes de cada uno, como hace el arnés con el motor. Medianas de 20 corridas; dos tandas completas, se versiona la segunda. El cambio típico entre
+tandas es de 0,4 % en el motor y 1,9 % en PyTorch.
+
+Una ventaja para PyTorch y una para el motor: en S5 el motor cuenta también subir los parámetros y bajar los tokens, y PyTorch los deja en la
+tarjeta; en S6 `tokenizers` corre en la CPU, porque no tiene versión de GPU.
+
+### Resultado
+
+|  | Qué se mide | Tamaño | Motor | PyTorch | Compilado | PyTorch / motor | El mejor de los dos / motor |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| S1 | Un token más, modelo entrenado | lote 1, contexto 32 | 695 µs | 6,19 ms | 3,02 ms | 8,9 | 4,3 |
+| S1 | Un token más, modelo entrenado | lote 1, contexto 256 | 745 µs | 6,02 ms | 3,25 ms | 8,1 | 4,4 |
+| S2 | Un token más, modelo grande | lote 1, contexto 2 048 | 4,64 ms | 11,0 ms | 7,69 ms | 2,4 | 1,7 |
+| S2 | Un token más, modelo grande | lote 16, contexto 2 048 | 28,0 ms | 35,8 ms | 35,0 ms | 1,3 | 1,3 |
+| S3 | Primer token, modelo grande | largo 512 | 95,0 ms | 25,0 ms | 24,8 ms | 0,26 | 0,26 |
+| S3 | Primer token, modelo grande | largo 2 048 | 480 ms | 141 ms | 146 ms | 0,29 | 0,29 |
+| S4 | Atención completa | largo 512 | 773 µs | 305 µs | 411 µs | 0,39 | 0,39 |
+| S4 | Atención completa | largo 1 024 | 3,34 ms | 866 µs | 980 µs | 0,26 | 0,26 |
+| S4 | Atención completa | largo 2 048 | 13,8 ms | 2,88 ms | 2,81 ms | 0,21 | 0,20 |
+| S4 | Atención con ventana de 128 | largo 512 | 386 µs | 515 µs | 648 µs | 1,3 | 1,3 |
+| S4 | Atención con ventana de 128 | largo 1 024 | 775 µs | 1,63 ms | 1,98 ms | 2,1 | 2,1 |
+| S4 | Atención con ventana de 128 | largo 2 048 | 1,55 ms | 5,29 ms | 6,23 ms | 3,4 | 3,4 |
+| S5 | Elegir con top-p | lote 1 | 134 µs | 496 µs | 511 µs | 3,7 | 3,7 |
+| S5 | Elegir con top-p | lote 64 | 135 µs | 466 µs | 514 µs | 3,5 | 3,5 |
+| S6 | Aprender 768 merges | 22,1 MB de texto | 532 ms | 10,4 s | — | 20 | 20 |
+| S7 | Servidor con 16 clientes | prompt 64, 64 nuevos | 13 039 tokens/s | 2 504 tokens/s | — | 5,2 | 5,2 |
+
+![Cuántas veces más rápido es cada uno en los siete escenarios](../results/rtx3060ti/scoreboard.png)
+
+`torch.compile` no pudo usar los grafos de CUDA con este modelo: avisa que tiene operaciones incompatibles y entradas que se modifican. Mejora
+los pasos de decode de una secuencia, de 11,0 a 7,7 ms en el grande y a la mitad en el chico. Lo demás cambia poco o empeora.
+
+Las capas lineales sueltas, que en PyTorch son una llamada a cuBLAS:
+
+| Capa lineal | Filas | Motor | PyTorch | PyTorch / motor | Motor, GFLOP/s | PyTorch, GFLOP/s |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 a 1 024 | 1 | 7,57 µs | 40,3 µs | 5,3 | 69 | 13 |
+| 256 a 1 024 | 256 | 85,3 µs | 30,3 µs | 0,36 | 1 573 | 4 427 |
+| 1 024 a 256 | 1 | 7,41 µs | 38,8 µs | 5,2 | 71 | 14 |
+| 1 024 a 256 | 256 | 187 µs | 30,9 µs | 0,17 | 717 | 4 340 |
+| 1 024 a 4 096 | 1 | 42,8 µs | 43,2 µs | 1,0 | 196 | 194 |
+| 1 024 a 4 096 | 2 048 | 8,28 ms | 1,93 ms | 0,23 | 2 076 | 8 923 |
+
+Y en la CPU, contra PyTorch con 16 hilos:
+
+|  | Nuestra mejor CPU | PyTorch en la CPU | PyTorch / motor |
+| :--- | ---: | ---: | ---: |
+| Un token más, modelo entrenado, contexto 256 | 1,92 ms | 6,12 ms | 3,2 |
+| Un token más, modelo grande, contexto 2 048 | 48,1 ms | 57,2 ms | 1,2 |
+| Primer token, modelo grande, 512 tokens | 1,18 s | 573 ms | 0,49 |
+| Primer token, modelo grande, 2 048 tokens | 5,97 s | 2,20 s | 0,37 |
+| Atención completa, 2 048 | 136 ms | 19,9 ms | 0,15 |
+| Atención con ventana, 2 048 | 16,0 ms | 45,2 ms | 2,8 |
+| Elegir 64 tokens con top-p | 1,47 ms | 1,99 ms | 1,4 |
+
+### Por qué gana cada uno
+
+- **El prefill del modelo grande lo gana PyTorch por el producto de matrices.** En una capa lineal de 1 024 a 4 096 con 2 048 filas, cuBLAS llega a
+  8 923 GFLOP/s, el 55 % de lo nominal, y `registers` a 2 076, el 13 %. La cuenta cierra. Las capas lineales y la atención, sumadas, dan 298 y 165 ms de los
+  480 del motor, y 69 y 63 de los 141 de PyTorch.
+- **Qué tiene cuBLAS que a `registers` le falta.** Cada bloque nuestro cubre 64 × 64 salidas, así que usa 64 veces cada valor que trae de la memoria: son
+  0,06 bytes por operación. Para los 8 923 GFLOP/s de cuBLAS harían falta 560 GB/s, más de lo que da la tarjeta. Solo se llega con cuadrados más grandes, que
+  reutilicen más. Es una cuenta, no una prueba: no probé cuadrados más grandes.
+- **La atención completa la gana PyTorch, por hasta 4,8 veces.** El nuestro lee cada clave y cada valor una vez por cada grupo de 8 consultas, y los
+  recorre de a uno. No miré el kernel de PyTorch; que trabaje por cuadrados de consultas y claves es lo que supongo.
+- **La atención con ventana la gana el motor, y más cuanto más largo el texto:** 3,4 veces con 2 048 posiciones. PyTorch no tiene una forma de decir «ventana»: recibe la
+  máscara entera y tarda el doble que sin ella. El motor solo recorre la banda.
+- **El modelo de referencia usa ese camino lento.** Pasa siempre una máscara, aunque la atención sea completa. Con `is_causal=True` el prefill de
+  PyTorch bajaría a unos 112 ms, y su ventaja sería mayor.
+- **Los pasos de decode los gana el motor porque lanza menos y más barato.** Sumar dos números en PyTorch cuesta 13,8 µs, y lanzar un kernel desde C++, 7. Con
+  el modelo chico, donde casi todo es lanzar, la diferencia es de 8,9 veces, y de 4,3 contra la versión compilada. Con el grande y 16 secuencias ya pesa el cálculo, y
+  queda en 1,3.
+- **Elegir el token** son unas nueve operaciones en PyTorch y un solo kernel aquí.
+- **El servidor entrega 5,2 veces más tokens por segundo** que el lazo de PyTorch, por lo mismo que el decode. Y eso que PyTorch hace juntos los 16 prefill y el
+  servidor los hace de a uno.
+- **En la CPU la historia se repite.** PyTorch gana por 2,7 veces en el prefill grande y pierde en el paso del modelo chico. Lo atribuyo, sin
+  comprobarlo, a que su biblioteca usa las instrucciones de a 8 valores: el motor se compila sin `-march=native` y usa las de a 4.
+
+### Lo que salió mal
+
+- **Una prueba falló una vez y no sé cuál.** Fue al verificar este cambio en la PC, con la emulación, y el script de verificación no guardó la
+  salida. Las 55 pruebas se repitieron después siete veces sin ninguna falla. Se suma a lo que cuenta la entrada 16 sobre esa máquina.
+  Ahora el script guarda la salida completa cuando algo falla.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| El prefill de 2 048 de PyTorch, en frío | de 110 a 130 ms | 141 ms, igual que en la primera corrida: sus corridas son cortas y no llegan a calentarla |
+| El servidor, S7 | de 11 000 a 13 500 tokens/s, de 4 a 5 veces | 13 039, 5,2 veces |
+| La capa grande de PyTorch con 2 048 filas | de 2 a 4 ms | 1,93 ms |
+| La misma con una fila | de 50 a 80 µs, contra 43 | 43,2 µs: empatan |
+| Una operación mínima de PyTorch | de 10 a 20 µs | 13,8 µs |
+
+**El motor gana donde hay poco trabajo por operación, y PyTorch donde hay mucho.** Son los dos extremos que muestra todo el proyecto: de un lado manda lo que
+cuesta lanzar, del otro lo bien que se reutiliza cada lectura.
+
+### Siguiente
+
+- Cuadrados más grandes en la capa lineal y en la atención, que es donde está toda la diferencia.
+- Las líneas de tiempo de los dos lados con `nsys`.

@@ -24,7 +24,7 @@ kernels optimizados pasan la misma prueba, con 1,9 · 10⁻⁵ de diferencia con
 
 ## Las pruebas
 
-Son 54 y corren con `ctest`. Las que comparan un kernel con la CPU exigen los mismos bits en la emulación. En la GPU
+Son 55 y corren con `ctest`. Las que comparan un kernel con la CPU exigen los mismos bits en la emulación. En la GPU
 no pueden, porque `nvcc` funde cada multiplicación con la suma que le sigue: ahí la prueba calcula, para cada salida,
 cuánto puede apartarse según cuántos redondeos tiene su cuenta.
 

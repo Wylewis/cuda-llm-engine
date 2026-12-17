@@ -123,6 +123,7 @@ mark_gpu_sources(
   bench/gpu_batch_bench.cu
   bench/server_bench.cu
   bench/scale_bench.cu
+  bench/scoreboard_bench.cu
   bench/gpu_bpe_bench.cu)
 
 
@@ -241,6 +242,8 @@ add_engine_bench(server_overhead_bench bench/server_overhead_bench.cpp)
 target_link_libraries(server_overhead_bench PRIVATE server)
 add_engine_bench(server_bench bench/server_bench.cu)
 target_link_libraries(server_bench PRIVATE server)
+add_engine_bench(scoreboard_bench bench/scoreboard_bench.cu)
+target_link_libraries(scoreboard_bench PRIVATE server tokenizer_gpu)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
