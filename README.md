@@ -270,6 +270,45 @@ falla, el error le llega solo a quien la mandó.
 peticiones mezcladas o un paso de más darían otro texto. Comprueba también el orden exacto en que las
 peticiones entran y salen. Corre con ThreadSanitizer sin ninguna carrera.
 
+## Contra PyTorch
+
+Los siete escenarios del enunciado, con los mismos pesos, en FP32 y en la misma RTX 3060 Ti. Más de 1 en las dos últimas
+columnas quiere decir que el motor es más rápido:
+
+|  | Qué se mide | Tamaño | Motor | PyTorch | Compilado | PyTorch / motor | El mejor de los dos / motor |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| S1 | Un token más, modelo entrenado | lote 1, contexto 32 | 695 µs | 6,19 ms | 3,02 ms | 8,9 | 4,3 |
+| S1 | Un token más, modelo entrenado | lote 1, contexto 256 | 745 µs | 6,02 ms | 3,25 ms | 8,1 | 4,4 |
+| S2 | Un token más, modelo grande | lote 1, contexto 2 048 | 4,64 ms | 11,0 ms | 7,69 ms | 2,4 | 1,7 |
+| S2 | Un token más, modelo grande | lote 16, contexto 2 048 | 28,0 ms | 35,8 ms | 35,0 ms | 1,3 | 1,3 |
+| S3 | Primer token, modelo grande | largo 512 | 95,0 ms | 25,0 ms | 24,8 ms | 0,26 | 0,26 |
+| S3 | Primer token, modelo grande | largo 2 048 | 480 ms | 141 ms | 146 ms | 0,29 | 0,29 |
+| S4 | Atención completa | largo 512 | 773 µs | 305 µs | 411 µs | 0,39 | 0,39 |
+| S4 | Atención completa | largo 1 024 | 3,34 ms | 866 µs | 980 µs | 0,26 | 0,26 |
+| S4 | Atención completa | largo 2 048 | 13,8 ms | 2,88 ms | 2,81 ms | 0,21 | 0,20 |
+| S4 | Atención con ventana de 128 | largo 512 | 386 µs | 515 µs | 648 µs | 1,3 | 1,3 |
+| S4 | Atención con ventana de 128 | largo 1 024 | 775 µs | 1,63 ms | 1,98 ms | 2,1 | 2,1 |
+| S4 | Atención con ventana de 128 | largo 2 048 | 1,55 ms | 5,29 ms | 6,23 ms | 3,4 | 3,4 |
+| S5 | Elegir con top-p | lote 1 | 134 µs | 496 µs | 511 µs | 3,7 | 3,7 |
+| S5 | Elegir con top-p | lote 64 | 135 µs | 466 µs | 514 µs | 3,5 | 3,5 |
+| S6 | Aprender 768 merges | 22,1 MB de texto | 532 ms | 10,4 s | — | 20 | 20 |
+| S7 | Servidor con 16 clientes | prompt 64, 64 nuevos | 13 039 tokens/s | 2 504 tokens/s | — | 5,2 | 5,2 |
+
+![Cuántas veces más rápido es cada uno en los siete escenarios](results/rtx3060ti/scoreboard.png)
+
+El motor gana donde hay poco trabajo por operación, porque lanza menos kernels y le cuesta menos lanzarlos. PyTorch gana los
+prompts largos del modelo grande: su producto de matrices llega al 55 % de lo nominal de la tarjeta y el nuestro, al 13. El
+porqué de cada renglón está en la entrada 23 de la [bitácora](docs/bitacora.md). Para repetirlo hacen falta PyTorch y
+`pip install tokenizers`:
+
+```
+./tools/export_scale_models.sh
+./build-cuda/scoreboard_bench --csv results/<maquina>/scoreboard.csv
+./bench/torch_scoreboard.sh <entrenado>.pt export/scale_1024x12/model.pt data/corpus.txt results/<maquina>/torch_scoreboard.csv
+python3 bench/torch_kernels.py --csv results/<maquina>/torch_kernels.csv
+python3 report/build.py --tabla pytorch
+```
+
 ## Benchmarks
 
 Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
@@ -297,6 +336,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 | `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
 | `scale_bench` | Cuánto tardan los modelos grandes, según el largo, la ventana, el tamaño y cuántas secuencias van juntas |
+| `scoreboard_bench` | Cuánto tarda el motor en los siete escenarios que se comparan con PyTorch |
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 | `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
 
@@ -455,7 +495,7 @@ python3 report/build.py        deja el PDF en report/report.pdf
 ```
 
 Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
-la bitácora entra completa como un capítulo. Es un borrador: faltan la T4 y los tiempos de PyTorch.
+la bitácora entra completa como un capítulo. Es un borrador: faltan los perfiles de Nsight y el roofline.
 
 ## Entorno de desarrollo
 

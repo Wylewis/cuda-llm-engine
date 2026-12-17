@@ -14,6 +14,13 @@ El servidor, con clientes que mandan una petición tras otra:
 
 {{tabla servidor}}
 
+Contra PyTorch, en los siete escenarios del enunciado. Más de 1 en las dos últimas columnas quiere decir que el motor es
+más rápido:
+
+{{tabla pytorch}}
+
+![Cuántas veces más rápido es cada uno en los siete escenarios](../results/rtx3060ti/scoreboard.png)
+
 **El veredicto:**
 
 - **La GPU conviene cuando tiene mucho trabajo por cada kernel que se lanza.** Lanzar uno cuesta 7 µs aunque no
@@ -24,7 +31,10 @@ El servidor, con clientes que mandan una petición tras otra:
   tokens por segundo que haciéndolas de a una.
 - **Con un modelo grande, optimizar decide el resultado.** Con 154 millones de parámetros y 2 048 tokens la versión
   optimizada es 12 veces más rápida que la CPU con 16 hilos; la primera versión, dos veces más lenta.
+- **Contra PyTorch, el motor gana donde hay poco trabajo por operación y pierde donde hay mucho.** Genera tokens entre 1,3 y
+  8,9 veces más rápido y sirve a 16 clientes 5,2 veces más rápido. En los prompts largos del modelo grande PyTorch gana por
+  3,4 a 3,8.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
-Todavía faltan tres cosas que pide el enunciado: las mediciones en la T4 de Colab, la comparación de tiempos
-con PyTorch y los perfiles con Nsight. El capítulo 9 dice qué falta y por qué.
+Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. Faltan los perfiles con Nsight y el roofline. El
+capítulo 9 lo explica.

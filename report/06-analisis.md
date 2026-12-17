@@ -1,10 +1,10 @@
 # Análisis
 
-Las siete preguntas del enunciado. Dos dependen de mediciones que todavía no se hicieron y quedan señaladas.
+Las siete preguntas del enunciado. El roofline está incompleto y queda señalado.
 
 ## 1. El roofline
 
-**Pendiente: es sobre la T4, y falta medir ahí.** Lo que se sabe en la RTX 3060 Ti es que el kernel más rápido, la capa
+**Incompleto: falta la figura.** Lo que se sabe es que el kernel más rápido, la capa
 lineal grande con 2 048 filas, llega a 2 076 GFLOP/s con la tarjeta fría: el 13 % de lo nominal. Una lectura simple de memoria llega a
 412 GB/s, el 92 %.
 
@@ -38,7 +38,25 @@ de su historial.
 
 ## 5. Contra PyTorch
 
-**Pendiente.** Los resultados se compararon y son iguales; los tiempos, no.
+La tabla de escenarios está en el capítulo 1 y el detalle, en la entrada 23 del registro.
+
+**Dónde gana PyTorch, y qué tiene que a este motor le falta.** Gana en los prompts largos del modelo grande, de 3,4 a 3,8 veces, y
+en la atención completa, de 2,5 a 4,9. Su ventaja es el producto de matrices. Estas son las capas lineales sueltas:
+
+{{tabla pytorch_kernels}}
+
+Con muchas filas cuBLAS llega al 55 % de lo nominal y el motor al 13. Cada bloque del motor cubre 64 × 64 salidas y usa 64 veces
+cada valor que lee. Al ritmo de cuBLAS eso pediría 560 GB/s, más de lo que da la memoria: hacen falta cuadrados más grandes.
+
+**Dónde gana el motor, y qué hace que PyTorch no.** En el decode, porque junta operaciones en un kernel y las lanza desde C++. Sumar
+dos números en PyTorch cuesta 13,8 µs, el doble que lanzar un kernel. En la atención con ventana, porque recorre solo la banda y
+PyTorch recibe la máscara entera. En elegir el token, que es un kernel y no nueve operaciones. Y en servir a varios clientes, por
+lo mismo que en el decode.
+
+**Qué cambió `torch.compile`.** Bajó a la mitad el paso de una secuencia del modelo chico y un 30 % el del grande. Lo demás cambió
+poco o empeoró. Avisa que con este modelo no puede usar los grafos de CUDA, que es lo que quitaría el costo de cada lanzamiento.
+
+Falta respaldar esto con las líneas de tiempo de `nsys`.
 
 ## 6. CPU contra GPU de punta a punta
 
