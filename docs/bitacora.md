@@ -4869,3 +4869,75 @@ más, 3,40 bytes por token contra 3,18.
 ### Siguiente
 
 - Guardar lo que espera cada petición del servidor, para ver cómo se reparte.
+
+## 28. Cómo se reparte la espera en el servidor
+
+- **Fecha:** 2026-12-17
+- **Benchmark:** `server_bench --latencies`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`server_latency.csv`](../results/rtx3060ti/server_latency.csv)
+- **Figura:** [`server_latency.png`](../results/rtx3060ti/server_latency.png)
+
+### Pregunta
+
+La entrada 19 midió la mitad y el 95 % de las peticiones. ¿Cómo se reparten todas, y de qué depende que una tarde más que otra?
+
+### Qué esperaba
+
+Escrito antes de guardar las peticiones una por una, con las medianas de la entrada 19 a la vista:
+
+- **La respuesta completa:** repartida casi pareja entre la más corta y la más larga, sin una cola de casos raros, porque cada petición pide entre 16 y 112 tokens al azar. El largo
+  pedido explica más del 90 % de la diferencia con 1, 4 y 16 clientes.
+- **Con 64 clientes explica menos,** entre el 70 y el 90 %, porque cada petición también espera los prefill de las que entran mientras ella genera.
+- **El primer token con un cliente:** casi siempre igual, entre 1 y 2 ms. Con 64, mucho más disperso: de 1 a 30 ms, según cuántas entraron en la misma vuelta.
+- **La peor de todas:** menos del doble que la del 95 %.
+
+### Cómo se midió
+
+La misma carga de la entrada 19: cada cliente manda una petición, espera la respuesta y manda otra, con un lugar del lote para cada uno. `--latencies` guarda una fila por petición de la última de las 20
+corridas. Dos tandas completas, se versiona la segunda. Entre una y otra los percentiles cambiaron un 0,6 %, y contra la entrada 19, un 3 %; la tabla de aquella entrada no cambia.
+
+### Resultado
+
+| Clientes | Peticiones | Primer token, mitad | 95 % | La peor | Respuesta, mitad | 95 % | La peor | Lo que explica el largo |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 64 | 0,88 ms | 1,13 ms | 1,39 ms | 37,9 ms | 74,3 ms | 78,0 ms | 99 % |
+| 4 | 256 | 1,54 ms | 2,32 ms | 3,92 ms | 45,5 ms | 80,7 ms | 90,2 ms | 99 % |
+| 16 | 512 | 1,91 ms | 3,48 ms | 13,6 ms | 66,6 ms | 124 ms | 139 ms | 98 % |
+| 64 | 1 024 | 3,64 ms | 6,04 ms | 49,7 ms | 151 ms | 293 ms | 362 ms | 94 % |
+
+El primer token no cuenta la primera petición de cada cliente, que llegan todas juntas al empezar. La respuesta completa cuenta solo las que generaron algo.
+
+![Qué parte de las peticiones ya recibió su respuesta, según cuántos clientes hay](../results/rtx3060ti/server_latency.png)
+
+- **El largo pedido explica casi todo.** Con 64 clientes, el 94 % de la diferencia entre una respuesta y otra es cuántos tokens generó cada una. No hay peticiones con mala suerte: la peor tarda 1,2 veces lo que
+  la del 95 %.
+- **El primer token llega en escalones de unos 0,8 ms.** Es lo que tarda un prefill, y se hacen de a uno: la segunda que entra en una vuelta espera el de la primera, la tercera dos, y así.
+- **La cola larga del primer token es el arranque.** Los 64 clientes mandan su primera petición a la vez y la última espera 64 prefill, unos 50 ms. Después, el 95 % lo recibe en 6 ms.
+- **El 14 % de las peticiones no genera nada.** Son siempre las mismas: las del único prompt que termina en punto.
+
+**Por qué un punto deja mudo al modelo.** En el corpus al punto casi siempre le sigue un espacio, y el tokenizador los junta en un solo token. El punto suelto aparece 27 017 veces, y al 95,8 % de ellas les sigue el fin del
+texto. El modelo aprendió justo eso: un punto sin espacio es el final del cuento. Pasa igual en la CPU y en la GPU, con cualquier semilla. No es un error del servidor, pero quien escriba un prompt que termine en punto
+recibe una respuesta vacía.
+
+### Lo que salió mal
+
+- **Las medianas de la entrada 19 incluyen las respuestas vacías.** Terminan en uno o dos milisegundos y bajan la mitad de la respuesta completa: con 64 clientes, de 151 a 129 ms. Los tokens por segundo no cambian, porque
+  no suman ninguno. Los percentiles no lo mostraban; la curva entera, sí.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Lo que explica el largo, hasta 16 clientes | más del 90 % | de 98 a 99 % |
+| Lo mismo con 64 | del 70 al 90 % | 94 %: esperar los prefill ajenos pesa parecido para todas |
+| El primer token con un cliente | de 1 a 2 ms | 0,88 ms, y 1,39 la peor |
+| El primer token con 64 | de 1 a 30 ms | 3,6 ms la mitad y 49,7 la peor, en el arranque |
+| La peor respuesta | menos del doble que la del 95 % | 1,24 veces |
+
+**El servidor es parejo: se espera según lo que se pide.** Lo que se podría mejorar es el primer token cuando entran muchas juntas, haciendo sus prefill en un solo paso.
+
+### Siguiente
+
+- Que el prompt de la demo no termine en punto.
+- Juntar los prefill de las que entran en la misma vuelta.
