@@ -297,8 +297,9 @@ columnas quiere decir que el motor es más rápido:
 ![Cuántas veces más rápido es cada uno en los siete escenarios](results/rtx3060ti/scoreboard.png)
 
 El motor gana donde hay poco trabajo por operación, porque lanza menos kernels y le cuesta menos lanzarlos. PyTorch gana los
-prompts largos del modelo grande: su producto de matrices llega al 55 % de lo nominal de la tarjeta y el nuestro, al 13. El
-porqué de cada renglón está en la entrada 23 de la [bitácora](docs/bitacora.md). Para repetirlo hacen falta PyTorch y
+prompts largos del modelo grande: su producto de matrices llega al 55 % de lo nominal de la tarjeta y el nuestro, al 13. También
+gana por el doble el paso de 16 secuencias del modelo grande cuando el contexto es corto, un caso que la tabla no tiene. El porqué
+de cada renglón está en las entradas 23 y 24 de la [bitácora](docs/bitacora.md). Para repetirlo hacen falta PyTorch y
 `pip install tokenizers`:
 
 ```
@@ -307,6 +308,24 @@ porqué de cada renglón está en la entrada 23 de la [bitácora](docs/bitacora.
 ./bench/torch_scoreboard.sh <entrenado>.pt export/scale_1024x12/model.pt data/corpus.txt results/<maquina>/torch_scoreboard.csv
 python3 bench/torch_kernels.py --csv results/<maquina>/torch_kernels.csv
 python3 report/build.py --tabla pytorch
+```
+
+### Líneas de tiempo
+
+El motor marca lo que hace con rangos de NVTX, `tokenize`, `prefill`, `decode` y `sample`, para verlo con Nsight Systems. Un paso de
+decode, kernel por kernel:
+
+![Un paso de decode del motor y de PyTorch, kernel por kernel](results/rtx3060ti/timeline_step.png)
+
+Con una petición y el modelo entrenado la tarjeta calcula el 38 % del tiempo y espera el resto; en PyTorch, el 8 %. Con el modelo
+grande y 16 secuencias el motor la ocupa el 98 %, y aun así pierde: no tiene un buen kernel para una capa lineal de pocas filas. Las
+capturas (`.nsys-rep`) no están en el repositorio porque pesan 60 MB. Se vuelven a hacer así:
+
+```
+./bench/timeline.sh build-cuda models/tinystories <entrenado>.pt runs/nsys/trained
+./bench/timeline.sh build-cuda export/scale_1024x12 export/scale_1024x12/model.pt runs/nsys/scale
+python3 bench/nsys_summary.py --csv results/<maquina>/timeline.csv --events results/<maquina>/timeline_events.csv \
+  runs/nsys/trained/engine runs/nsys/trained/torch runs/nsys/scale/engine runs/nsys/scale/torch
 ```
 
 ## Benchmarks
@@ -339,6 +358,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `scoreboard_bench` | Cuánto tarda el motor en los siete escenarios que se comparan con PyTorch |
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 | `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
+| `timeline_bench` | Qué parte del tiempo la tarjeta calcula, copia o espera, con una petición y con 16; se corre con `bench/timeline.sh` |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -495,7 +515,7 @@ python3 report/build.py        deja el PDF en report/report.pdf
 ```
 
 Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
-la bitácora entra completa como un capítulo. Es un borrador: faltan los perfiles de Nsight y el roofline.
+la bitácora entra completa como un capítulo. Es un borrador: falta el roofline.
 
 ## Entorno de desarrollo
 

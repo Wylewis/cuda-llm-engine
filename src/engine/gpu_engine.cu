@@ -14,6 +14,7 @@
 #include "src/engine/gpu_kernels.h"
 #include "src/engine/gpu_opt_kernels.h"
 #include "src/engine/gpu_sampling.h"
+#include "src/engine/range.h"
 
 namespace engine {
 
@@ -456,8 +457,11 @@ struct GpuEngine::Impl {
       return result;
     }
     // Los logits se quedan en la GPU y baja solo el token elegido.
-    batch_sampling.upload(&choose->with, 1);
-    gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), 1, config.vocab_size);
+    {
+      const Range range("sample");
+      batch_sampling.upload(&choose->with, 1);
+      gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), 1, config.vocab_size);
+    }
     done("sampling");
     chosen.download(&choose->token, 1);
     done("download_token");
@@ -565,7 +569,10 @@ struct GpuEngine::Impl {
     gpu::opt::layer_norm(x.data(), ln_f_weight.data(), ln_f_bias.data(), normed.data(), count, d);
     gpu::opt::linear(
         normed.data(), tok_emb.data(), nullptr, logits.data(), count, d, config.vocab_size);
-    gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), count, config.vocab_size);
+    {
+      const Range range("sample");
+      gpu::sample(logits.data(), batch_sampling.data(), chosen.data(), count, config.vocab_size);
+    }
     std::vector<Token> next(entries.size());
     chosen.download(next.data(), next.size());
     if (host_logits != nullptr) {
@@ -599,16 +606,19 @@ std::vector<float> GpuEngine::forward(const Token* tokens, int count) {
 }
 
 std::vector<float> GpuEngine::prefill(const Token* tokens, int count, GpuCache& cache) {
+  const Range range("prefill");
   return impl_->run(tokens, count, *cache.impl_, false, nullptr);
 }
 
 std::vector<float> GpuEngine::decode_step(Token token, GpuCache& cache) {
+  const Range range("decode");
   return impl_->run(&token, 1, *cache.impl_, false, nullptr);
 }
 
 Token GpuEngine::prefill_and_choose(
     const Token* tokens, int count, GpuCache& cache, const Sampling& sampling, float u) {
   check_sampling(sampling);
+  const Range range("prefill");
   Choice choice = {{sampling, u}, 0};
   impl_->run(tokens, count, *cache.impl_, false, nullptr, &choice);
   return choice.token;
@@ -616,6 +626,7 @@ Token GpuEngine::prefill_and_choose(
 
 std::vector<Token> GpuEngine::decode_batch(const std::vector<BatchEntry>& entries,
                                            std::vector<float>* logits) {
+  const Range range("decode");
   return impl_->run_batch(entries, logits);
 }
 

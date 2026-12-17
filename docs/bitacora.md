@@ -4451,6 +4451,7 @@ Y en la CPU, contra PyTorch con 16 hilos:
 - **Los pasos de decode los gana el motor porque lanza menos y más barato.** Sumar dos números en PyTorch cuesta 13,8 µs, y lanzar un kernel desde C++, 7. Con
   el modelo chico, donde casi todo es lanzar, la diferencia es de 8,9 veces, y de 4,3 contra la versión compilada. Con el grande y 16 secuencias ya pesa el cálculo, y
   queda en 1,3.
+  **Corrección del 2026-12-17:** ese 1,3 vale con el contexto lleno. Con poco contexto y 16 secuencias gana PyTorch por el doble; lo cuenta la entrada 24.
 - **Elegir el token** son unas nueve operaciones en PyTorch y un solo kernel aquí.
 - **El servidor entrega 5,2 veces más tokens por segundo** que el lazo de PyTorch, por lo mismo que el decode. Y eso que PyTorch hace juntos los 16 prefill y el
   servidor los hace de a uno.
@@ -4480,3 +4481,109 @@ cuesta lanzar, del otro lo bien que se reutiliza cada lectura.
 
 - Cuadrados más grandes en la capa lineal y en la atención, que es donde está toda la diferencia.
 - Las líneas de tiempo de los dos lados con `nsys`.
+
+## 24. Qué hace la tarjeta mientras el motor responde
+
+- **Fecha:** 2026-12-17
+- **Benchmarks:** `timeline_bench` y `torch_timeline.py`, con Nsight Systems
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`timeline.csv`](../results/rtx3060ti/timeline.csv) y [`timeline_events.csv`](../results/rtx3060ti/timeline_events.csv)
+- **Figuras:** [`timeline_run.png`](../results/rtx3060ti/timeline_run.png) y [`timeline_step.png`](../results/rtx3060ti/timeline_step.png)
+
+### Pregunta
+
+En una petición sola y en un lote de 16, ¿qué parte del tiempo la tarjeta calcula, qué parte copia y qué parte espera? ¿Y qué se ve al
+poner al lado un paso de PyTorch, que es lo que explicaría la entrada 23?
+
+### Qué esperaba
+
+Escrito antes de perfilar:
+
+- **Una petición sola con el modelo entrenado:** un paso de decode lanza 64 kernels y tarda unos 700 µs. Con 7 µs por lanzamiento, calculo que la
+  tarjeta trabaja entre el 30 y el 50 % del paso y el resto espera el próximo kernel. Las copias, menos del 1 %.
+- **El lote de 16 con el mismo modelo:** los mismos 64 kernels, pero más largos. Entre el 60 y el 75 %.
+- **El modelo grande:** más del 90 % con una secuencia y más del 97 % con 16. Ahí manda el cálculo.
+- **PyTorch con el modelo entrenado:** de 400 a 500 kernels por paso, y la tarjeta ocupada entre el 5 y el 15 %. Compilado, menos kernels y entre
+  el 15 y el 25 %. Con el grande y 16 secuencias, más del 85 %: por eso ahí casi empata.
+- **Los 16 prefill del lote,** que el servidor hace de a uno: entre el 15 y el 20 % del tiempo de esa corrida.
+- **Lo que cuesta mirar:** `nsys` anota cada lanzamiento. Espero entre 10 y 30 % más en el modelo chico y casi nada en el grande.
+
+### Cómo se midió
+
+El motor abre rangos de NVTX con los nombres del enunciado: `tokenize`, `prefill`, `decode` y `sample`. `timeline_bench` atiende con el servidor una petición
+sola y 16 a la vez, con un prompt de 64 tokens y 64 más. `torch_timeline.py` hace lo mismo con el modelo del curso, y al final de cada paso lee el token, que es lo que
+necesita un servidor para entregarlo.
+
+`bench/timeline.sh` corre cada programa dos veces, sin perfilar y con `nsys`, y `bench/nsys_summary.py` saca las cuentas de la captura. Cada kernel se asigna al rango que lo
+lanzó. Medianas de 20 corridas sin perfilar y de 5 con `nsys`, que son más de 300 pasos de decode. Dos tandas completas, se versiona la segunda; el cambio típico
+entre tandas es de 0,4 %.
+
+Nsight Compute (`ncu`) no funciona en esta máquina: avisa que no puede perfilar una tarjeta a través de WSL. El enunciado permite en ese caso calcular el ancho de banda y
+los FLOP/s con conteos propios, y así se hará el roofline.
+
+### Resultado
+
+| Modelo | Secuencias | Quién | Sin perfilar | Kernels por paso | Calcula | Copia | Espera | Lo que agrega nsys |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Entrenado | 1 | Este motor | 46,5 ms | 64 | 38 % | 0,22 % | 62 % | 9,6 % |
+| Entrenado | 1 | PyTorch | 415 ms | 225 | 7,6 % | 0,14 % | 92 % | 39 % |
+| Entrenado | 1 | PyTorch, compilado | 203 ms | 110 | 11 % | 0,15 % | 89 % | 32 % |
+| Entrenado | 16 | Este motor | 78,1 ms | 64 | 62 % | 0,16 % | 38 % | 7,2 % |
+| Entrenado | 16 | PyTorch | 408 ms | 208 | 14 % | 0,17 % | 86 % | 39 % |
+| Entrenado | 16 | PyTorch, compilado | 207 ms | 112 | 17 % | 0,089 % | 83 % | 30 % |
+| Grande | 1 | Este motor | 179 ms | 124 | 88 % | 0,063 % | 12 % | 2,0 % |
+| Grande | 1 | PyTorch | 755 ms | 375 | 17 % | 0,12 % | 81 % | 48 % |
+| Grande | 1 | PyTorch, compilado | 348 ms | 176 | 31 % | 0,094 % | 68 % | 34 % |
+| Grande | 16 | Este motor | 1,58 s | 124 | 98 % | 0,0087 % | 1,9 % | 0,80 % |
+| Grande | 16 | PyTorch | 801 ms | 389 | 30 % | 0,12 % | 70 % | 39 % |
+| Grande | 16 | PyTorch, compilado | 409 ms | 215 | 59 % | 0,046 % | 41 % | 31 % |
+
+![El servidor con una petición y con 16, del submit al último token](../results/rtx3060ti/timeline_run.png)
+
+![Un paso de decode del motor y de PyTorch, kernel por kernel](../results/rtx3060ti/timeline_step.png)
+
+- **Con una sola petición, el 94 % del tiempo es decode** y la tarjeta espera el 62 %. Entre un kernel y el siguiente pasan 7,5 µs, que es lo que cuesta lanzar, y un kernel dura
+  4,5. El LayerNorm de una sola fila se lleva casi tanto como todas las capas lineales, 78 contra 90 µs.
+- **Las copias no pesan.** Lo único que viaja en cada paso son los tokens: el 0,2 % del tiempo.
+- **Con 16 peticiones** el paso tarda 915 µs en vez de 766 y entrega 16 tokens. Los 16 prefill, de a uno, son el 27 % del tiempo.
+- **PyTorch lanza 3,5 veces más kernels** para el mismo paso, y entre uno y otro la tarjeta espera más del triple. Con el modelo entrenado calcula el 8 % del tiempo. `torch.compile` los baja a la
+  mitad porque junta operaciones, y por eso tarda la mitad.
+
+**Y apareció una derrota que la entrada 23 no mostraba.** Con el modelo grande, 16 secuencias y poco contexto, el motor tarda 1,58 s y PyTorch 801 ms; compilado, 409. La
+tarjeta trabaja el 98 % del tiempo, pero trabaja mal: las capas lineales de un paso son 18,3 ms en el motor y 2,2 en PyTorch. En la entrada 23 el motor ganaba este caso
+por 1,3 porque ahí el contexto está lleno, y la atención con máscara de PyTorch tarda tanto que tapa la diferencia.
+
+La causa está en los kernels que tiene el motor. Con una fila usa uno que lee la matriz una vez. Con muchas, uno que hace cuadrados de 64 × 64 y cuesta lo mismo con 16 filas que con
+64. Para 16 filas no hay uno bueno: en la capa de 1 024 a 4 096 el mejor tarda 327 µs, cuBLAS 64, y leer la matriz una vez serían 41.
+
+### Lo que salió mal
+
+- **`nsys` no grababa ningún kernel.** Terminaba bien y avisaba que la captura no tenía datos de CUDA; los rangos y las llamadas sí estaban. Lo reduje a un programa de 50
+  kernels y probé cinco combinaciones de opciones, sin cambios. Entonces usé directamente CUPTI, la biblioteca sobre la que trabaja `nsys`, y vio los 20 de 20 de otra prueba. O sea que los datos llegaban y
+  `nsys` los tiraba. NVIDIA lo documenta: en WSL2 no logra pasar las marcas de tiempo de la tarjeta al reloj de la CPU, y se arregla con `CuptiUseRawGpuTimestamps=false` en su archivo de configuración, a
+  cambio de algo de precisión. Con eso grabó 200 de 200. `timeline.sh` lo pone solo cuando detecta WSL.
+- **Los kernels de PyTorch cambiaban de una tanda a otra,** 59 contra 82 ms en el mismo caso. No era ruido: todos los kernels se estiraban juntos, hasta 2,6 veces. Con la tarjeta parada más del 80 % del
+  tiempo, el controlador le baja el reloj, como en la entrada 11. El reloj no lo medí aquí: es el mismo síntoma. Si es eso, esperar cuesta dos veces: no se calcula, y después se
+  calcula más lento.
+- **La primera figura mentía.** De los 225 kernels de PyTorch se veían unos 40, porque los que duran menos que un píxel desaparecían. Ahora lo tiñen en proporción a lo que duran.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Cuánto calcula la tarjeta con una petición, modelo entrenado | del 30 al 50 % | 38 % |
+| Lo mismo con 16 | del 60 al 75 % | 62 % |
+| El modelo grande, con 1 y con 16 | más del 90 y del 97 % | 88 y 98 % |
+| PyTorch con el modelo entrenado | de 400 a 500 kernels, del 5 al 15 % | 225 kernels, 8 % |
+| PyTorch compilado | del 15 al 25 % | 11 % |
+| PyTorch con el grande y 16 secuencias | más del 85 % | **30 %**: con poco contexto le sobra tarjeta y aun así gana |
+| Los 16 prefill | del 15 al 20 % del tiempo | 27 % |
+| Lo que agrega `nsys` | de 10 a 30 % en el modelo chico | de 7 a 10 % en el motor; en PyTorch, de 30 a 48 %, que no lo había previsto |
+
+**Que la tarjeta esté ocupada no quiere decir que rinda.** El motor la tiene al 98 % y pierde; PyTorch, al 30 % y gana. La línea de tiempo dice cuándo trabaja, y para saber si lo hace
+bien hace falta comparar lo que calcula con lo que podría: eso es el roofline.
+
+### Siguiente
+
+- El roofline, con conteos propios.
+- Un kernel para pocas filas, que lea la matriz una vez y la use para todas.
