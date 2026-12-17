@@ -64,7 +64,9 @@ function(configure_engine_target target)
     $<$<COMPILE_LANGUAGE:CXX>:-falign-loops=64>)
   target_link_libraries(${target} PRIVATE Threads::Threads)
   if(USE_CUDA)
-    target_link_libraries(${target} PRIVATE CUDA::cudart)
+    # NVTX son solo cabeceras, que buscan al perfilador con dlopen.
+    target_compile_definitions(${target} PRIVATE WITH_NVTX)
+    target_link_libraries(${target} PRIVATE CUDA::cudart ${CMAKE_DL_LIBS})
   endif()
   if(ENABLE_TSAN)
     target_compile_options(${target} PRIVATE -fsanitize=thread -g)
@@ -124,6 +126,7 @@ mark_gpu_sources(
   bench/server_bench.cu
   bench/scale_bench.cu
   bench/scoreboard_bench.cu
+  bench/timeline_bench.cu
   bench/gpu_bpe_bench.cu)
 
 
@@ -244,6 +247,8 @@ add_engine_bench(server_bench bench/server_bench.cu)
 target_link_libraries(server_bench PRIVATE server)
 add_engine_bench(scoreboard_bench bench/scoreboard_bench.cu)
 target_link_libraries(scoreboard_bench PRIVATE server tokenizer_gpu)
+add_engine_bench(timeline_bench bench/timeline_bench.cu)
+target_link_libraries(timeline_bench PRIVATE server)
 add_engine_bench(bpe_train_bench bench/bpe_train_bench.cpp)
 target_link_libraries(bpe_train_bench PRIVATE tokenizer)
 add_engine_bench(bpe_encode_bench bench/bpe_encode_bench.cpp)
@@ -271,6 +276,7 @@ find_program(PYTHON3_EXECUTABLE python3)
 if(PYTHON3_EXECUTABLE)
   foreach(name
       model_files_test
+      nsys_summary_test
       plot_losses_test
       plot_test
       report_test

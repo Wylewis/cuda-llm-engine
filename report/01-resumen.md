@@ -31,10 +31,10 @@ más rápido:
   tokens por segundo que haciéndolas de a una.
 - **Con un modelo grande, optimizar decide el resultado.** Con 154 millones de parámetros y 2 048 tokens la versión
   optimizada es 12 veces más rápida que la CPU con 16 hilos; la primera versión, dos veces más lenta.
-- **Contra PyTorch, el motor gana donde hay poco trabajo por operación y pierde donde hay mucho.** Genera tokens entre 1,3 y
-  8,9 veces más rápido y sirve a 16 clientes 5,2 veces más rápido. En los prompts largos del modelo grande PyTorch gana por
-  3,4 a 3,8.
+- **Contra PyTorch, el motor gana donde hay poco trabajo por operación y pierde donde hay mucho.** Con una secuencia genera tokens entre
+  2,4 y 8,9 veces más rápido, y sirve a 16 clientes 5,2 veces más rápido. En los prompts largos del modelo grande PyTorch gana por
+  3,4 a 3,8, y en el paso de 16 secuencias con poco contexto, por el doble.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
-Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. Faltan los perfiles con Nsight y el roofline. El
+Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. Falta el roofline. El
 capítulo 9 lo explica.

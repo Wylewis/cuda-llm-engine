@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/engine/range.h"
+
 namespace server {
 
 namespace {
@@ -58,7 +60,10 @@ std::future<Completion> Server::submit(Request request) {
     if (pending.request.max_tokens < 1) {
       throw std::invalid_argument("hay que pedir al menos un token");
     }
-    pending.prompt = tokenizer_.encode(pending.request.prompt);
+    {
+      const engine::Range range("tokenize");
+      pending.prompt = tokenizer_.encode(pending.request.prompt);
+    }
     if (pending.prompt.empty()) {
       // En el corpus cada texto termina con este token: despues empieza otro.
       pending.prompt.push_back(bpe::END_OF_TEXT);

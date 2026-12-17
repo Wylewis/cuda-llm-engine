@@ -369,6 +369,39 @@ def table_torch_kernels():
     return table([*header, "Motor, GFLOP/s", "PyTorch, GFLOP/s"], rows)
 
 
+def table_timeline():
+    """Lo que grabo nsys en una corrida entera, y lo que tarda sin nsys mirando."""
+    data = load("timeline")
+    names = {"engine": "Este motor", "eager": "PyTorch", "compiled": "PyTorch, compilado"}
+
+    def find(variant, **wanted):
+        """Los parametros y la mediana de la unica fila que tiene esos parametros."""
+        pairs = {(key, str(value)) for key, value in wanted.items()}
+        ((_, params), us), = (
+            item for item in data.items() if item[0][0] == variant and pairs <= item[0][1]
+        )
+        return dict(params), us
+
+    rows = []
+    for model, width in (("Entrenado", 256), ("Grande", 1024)):
+        for clients in (1, 16):
+            for variant, name in names.items():
+                case = {"d_model": width, "clients": clients}
+                step, _ = find(variant, **case, phase="decode", part="total")
+                _, alone = find(variant, **case, nsys="off")
+                total, *parts = (
+                    find(variant, **case, phase="total", part=part)[1]
+                    for part in ("total", "kernels", "copies", "idle")
+                )
+                rows.append(
+                    [model, str(clients), name, duration(alone), step["kernels"]]
+                    + [f"{number(100 * part / total, 2)} %" for part in parts]
+                    + [f"{number(100 * (total / alone - 1), 2)} %"]
+                )
+    header = ["Modelo", "Secuencias", "Quién", "Sin perfilar", "Kernels por paso", "Calcula"]
+    return table([*header, "Copia", "Espera", "Lo que agrega nsys"], rows, left=3)
+
+
 def table_continuous():
     data = load("server")
     rows = []
@@ -433,6 +466,7 @@ TABLES = {
     "resumen": table_summary,
     "pytorch": table_torch,
     "pytorch_kernels": table_torch_kernels,
+    "lineas_de_tiempo": table_timeline,
     "prefill": table_prefill,
     "decode": table_decode,
     "lineal": table_linear,

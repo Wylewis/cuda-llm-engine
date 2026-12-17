@@ -14,6 +14,11 @@ Con 256 tokens el prefill cuesta 12 µs por token; un paso de decode de una secu
 trabajo lleva cada lanzamiento. El prefill multiplica la matriz de pesos por 256 filas y reutiliza cada peso 256 veces.
 El decode la multiplica por una fila: lee los 5 millones de pesos para usarlos una vez, y casi toda la tarjeta espera.
 
+![El servidor con una petición y con 16, del submit al último token](../results/rtx3060ti/timeline_run.png)
+
+La línea de tiempo le pone números. En un paso de una secuencia la tarjeta calcula el 37 % del tiempo: cada kernel dura 4,5 µs y el
+siguiente llega 7,5 después. En un prefill de 64 tokens calcula el 78 %. Las copias son el 0,2 %.
+
 Agrupar 64 secuencias baja el costo a 23 µs por token con poco contexto, porque las capas lineales vuelven a tener
 muchas filas con los mismos pesos. A la atención no la ayuda igual: cada secuencia lee sus propias claves y valores, y
 ahí no se comparte nada. Se ve al crecer el contexto de 32 a 255 tokens: el paso de una secuencia tarda 4 % más, y el
@@ -56,7 +61,19 @@ lo mismo que en el decode.
 **Qué cambió `torch.compile`.** Bajó a la mitad el paso de una secuencia del modelo chico y un 30 % el del grande. Lo demás cambió
 poco o empeoró. Avisa que con este modelo no puede usar los grafos de CUDA, que es lo que quitaría el costo de cada lanzamiento.
 
-Falta respaldar esto con las líneas de tiempo de `nsys`.
+**Qué muestran las líneas de tiempo.** Un prompt de 64 tokens y 64 más, con Nsight Systems:
+
+{{tabla lineas_de_tiempo}}
+
+![Un paso de decode del motor y de PyTorch, kernel por kernel](../results/rtx3060ti/timeline_step.png)
+
+Con el modelo entrenado PyTorch lanza 3,5 veces más kernels y deja la tarjeta parada el 92 % del tiempo. `torch.compile` junta
+operaciones, lanza la mitad y tarda la mitad.
+
+Con el modelo grande y 16 secuencias pasa lo contrario. El motor tiene la tarjeta ocupada el 98 % del tiempo y tarda el doble que PyTorch,
+que la ocupa el 30. No le falta trabajo, lo hace mal: sus capas lineales tardan 18,3 ms por paso y las de PyTorch 2,2. El motor tiene un buen kernel para
+una fila y otro para 64 o más, y ninguno para 16. La tabla de escenarios no lo muestra porque mide ese caso con el contexto lleno, donde la
+atención con máscara de PyTorch tarda tanto que lo tapa.
 
 ## 6. CPU contra GPU de punta a punta
 

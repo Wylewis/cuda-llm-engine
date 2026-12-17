@@ -360,3 +360,9 @@ for csv in results/*/scoreboard.csv; do
   [ -e "$csv" ] || continue
   python3 bench/plot_scoreboard.py --out "$(dirname "$csv")/scoreboard.png"
 done
+
+for csv in results/*/timeline.csv; do
+  [ -e "$csv" ] || continue
+  python3 bench/plot_timeline.py "$csv" --view run
+  python3 bench/plot_timeline.py "$csv" --view step
+done
