@@ -402,6 +402,52 @@ def table_timeline():
     return table([*header, "Copia", "Espera", "Lo que agrega nsys"], rows, left=3)
 
 
+def table_roofline():
+    """Donde cae cada operacion del motor, y que parte del techo alcanza."""
+    data = load("roofline")
+
+    def per_us(wanted, key):
+        return next(
+            int(dict(params)[key]) / us
+            for (variant, params), us in data.items()
+            if variant == wanted
+        )
+
+    memory, compute = per_us("memory_read", "bytes"), per_us("multiply_add", "flops")
+    names = (
+        ("linear", "Capas lineales"),
+        ("attention", "Atención"),
+        ("layer_norm", "LayerNorm"),
+        ("causal_conv", "Convolución"),
+    )
+    phases = (
+        ("decode", "1", "Decode, 1"),
+        ("decode", "16", "Decode, 16"),
+        ("prefill", None, "Prefill"),
+    )
+    rows = []
+    for model, width in (("Entrenado", "256"), ("Grande", "1024")):
+        for phase, count, title in phases:
+            for variant, name in names:
+                wanted = {("d_model", width), ("phase", phase)}
+                if count is not None:
+                    wanted.add(("rows", count))
+                ((_, params), us), = (
+                    item for item in data.items() if item[0][0] == variant and wanted <= item[0][1]
+                )
+                flops, moved = (int(dict(params)[key]) for key in ("flops", "bytes"))
+                ceiling = min(flops / moved * memory, compute)
+                rows.append(
+                    [model, title, name, number(flops / moved, 2)]
+                    # Operaciones por microsegundo, entre mil: GFLOP/s.
+                    + [number(value / 1e3) for value in (flops / us, ceiling)]
+                    + [f"{number(100 * flops / us / ceiling, 2)} %"]
+                    + ["la memoria" if ceiling < compute else "el cálculo"]
+                )
+    header = ["Modelo", "Fase", "Operación", "Operaciones por byte", "GFLOP/s", "Techo"]
+    return table([*header, "Alcanza", "El techo lo pone"], rows, left=3)
+
+
 def table_continuous():
     data = load("server")
     rows = []
@@ -467,6 +513,7 @@ TABLES = {
     "pytorch": table_torch,
     "pytorch_kernels": table_torch_kernels,
     "lineas_de_tiempo": table_timeline,
+    "roofline": table_roofline,
     "prefill": table_prefill,
     "decode": table_decode,
     "lineal": table_linear,

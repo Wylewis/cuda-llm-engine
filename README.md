@@ -310,6 +310,22 @@ python3 bench/torch_kernels.py --csv results/<maquina>/torch_kernels.csv
 python3 report/build.py --tabla pytorch
 ```
 
+### Roofline
+
+Qué tan cerca está cada operación de lo mejor que permite la tarjeta, que lee 422 GB/s y hace 17 608 GFLOP/s:
+
+![Cada operación del motor en el roofline](results/rtx3060ti/roofline.png)
+
+Las capas lineales del decode llegan al 93 % del techo con el modelo grande: las frena la memoria y casi no queda qué ganar. Con 16
+secuencias el techo sube 16 veces y el motor se queda en el 8 %; en el prefill, en el 11. La entrada 25 de la bitácora tiene las
+cuentas. Se repite con:
+
+```
+./bench/nsys_profile.sh runs/nsys/roofline_trained build-cuda/roofline_bench --model models/tinystories
+./bench/nsys_profile.sh runs/nsys/roofline_scale build-cuda/roofline_bench --model export/scale_1024x12
+python3 bench/roofline.py --csv results/<maquina>/roofline.csv runs/nsys/roofline_trained runs/nsys/roofline_scale
+```
+
 ### Líneas de tiempo
 
 El motor marca lo que hace con rangos de NVTX, `tokenize`, `prefill`, `decode` y `sample`, para verlo con Nsight Systems. Un paso de
@@ -359,6 +375,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 | `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
 | `timeline_bench` | Qué parte del tiempo la tarjeta calcula, copia o espera, con una petición y con 16; se corre con `bench/timeline.sh` |
+| `roofline_bench` | Cuánto puede leer y calcular la tarjeta, y qué parte de eso logra cada operación del motor |
 
 ```
 ./build-cuda/launch_overhead_bench --csv results/<maquina>/launch_overhead.csv
@@ -515,7 +532,7 @@ python3 report/build.py        deja el PDF en report/report.pdf
 ```
 
 Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
-la bitácora entra completa como un capítulo. Es un borrador: falta el roofline.
+la bitácora entra completa como un capítulo. Es un borrador.
 
 ## Entorno de desarrollo
 

@@ -366,3 +366,8 @@ for csv in results/*/timeline.csv; do
   python3 bench/plot_timeline.py "$csv" --view run
   python3 bench/plot_timeline.py "$csv" --view step
 done
+
+for csv in results/*/roofline.csv; do
+  [ -e "$csv" ] || continue
+  python3 bench/plot_roofline.py "$csv"
+done

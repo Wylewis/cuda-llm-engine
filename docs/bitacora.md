@@ -4587,3 +4587,118 @@ bien hace falta comparar lo que calcula con lo que podría: eso es el roofline.
 
 - El roofline, con conteos propios.
 - Un kernel para pocas filas, que lea la matriz una vez y la use para todas.
+
+## 25. El roofline
+
+- **Fecha:** 2026-12-17
+- **Benchmark:** `roofline_bench`, con Nsight Systems
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`roofline.csv`](../results/rtx3060ti/roofline.csv)
+- **Figuras:** [`roofline.png`](../results/rtx3060ti/roofline.png) y [`roofline_linear.png`](../results/rtx3060ti/roofline_linear.png)
+
+### Pregunta
+
+¿Qué frena a cada kernel, leer la memoria o calcular, y qué tan cerca está de lo mejor que permite la tarjeta?
+
+### Qué esperaba
+
+Escrito antes de medir. Las cuentas parten de tiempos de entradas anteriores:
+
+- **Los techos:** entre 400 y 430 GB/s de lectura, contra 448 nominales. Para calcular, entre 17 000 y 19 000 GFLOP/s: más que los 16 200 nominales, porque la
+  tarjeta sube el reloj por encima del anunciado.
+- **Las capas lineales con una fila** hacen media operación por byte, así que las frena la memoria. Con el modelo grande, entre el 85 y el 95 % del techo: es leer la matriz y casi nada
+  más. Con el entrenado, entre el 45 y el 60 %, porque sus matrices son chicas para ocupar la tarjeta.
+- **Con 16 filas:** unas 8 operaciones por byte, y el techo sube 16 veces. El modelo grande, por debajo del 10 %. Es la derrota de la entrada 24.
+- **Las capas lineales del prefill:** las frena el cálculo, y llegan a entre el 10 y el 13 % en el modelo grande.
+- **La atención del decode:** media operación por byte, y agrupar secuencias no la mueve, porque cada una lee sus propias claves. Entre el 20 y el 35 % del techo.
+- **El LayerNorm y la convolución:** una operación por byte o menos. En el prefill grande, entre el 50 y el 80 %; con una fila, menos del 5 %.
+
+### Cómo se midió
+
+`roofline_bench` mide los dos techos: un kernel que solo suma un arreglo de 256 MB y otro que solo hace multiplicaciones con suma. Después hace pasadas enteras del
+motor, un prefill y pasos de decode con 1 y con 16 secuencias, con el contexto lleno. El tiempo de cada kernel es el que grabó `nsys` en la tarjeta, sin lo que cuesta lanzarlo.
+
+Las operaciones y los bytes los cuenta [`bench/roofline.py`](../bench/roofline.py), porque `ncu` no funciona en esta máquina (entrada 24). Cuenta sumas y productos, y los bytes que la operación no
+puede evitar: leer una vez cada dato y escribir una vez cada resultado. Con esa cuenta el lugar en el eje horizontal es de la operación y no de cómo se programó, y la distancia al
+techo es todo lo que se podría ganar. No cuenta la GELU ni la exponencial.
+
+Medianas de 5 corridas. Dos tandas completas, se versiona la segunda; el cambio típico es de 0,3 %.
+
+### Resultado
+
+La tarjeta lee 422 GB/s y hace 17 608 GFLOP/s. El cambio de un techo a otro está en 42 operaciones por byte.
+
+| Modelo | Fase | Operación | Operaciones por byte | GFLOP/s | Techo | Alcanza | El techo lo pone |
+| :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Entrenado | Decode, 1 | Capas lineales | 0,50 | 102 | 210 | 49 % | la memoria |
+| Entrenado | Decode, 1 | Atención | 0,50 | 9,42 | 210 | 4,5 % | la memoria |
+| Entrenado | Decode, 1 | LayerNorm | 0,50 | 0,442 | 211 | 0,21 % | la memoria |
+| Entrenado | Decode, 1 | Convolución | 0,28 | 0,767 | 119 | 0,65 % | la memoria |
+| Entrenado | Decode, 16 | Capas lineales | 7,3 | 506 | 3 091 | 16 % | la memoria |
+| Entrenado | Decode, 16 | Atención | 0,50 | 147 | 210 | 70 % | la memoria |
+| Entrenado | Decode, 16 | LayerNorm | 0,94 | 7,62 | 397 | 1,9 % | la memoria |
+| Entrenado | Decode, 16 | Convolución | 0,68 | 13,5 | 287 | 4,7 % | la memoria |
+| Entrenado | Prefill | Capas lineales | 50 | 959 | 17 608 | 5,4 % | el cálculo |
+| Entrenado | Prefill | Atención | 32 | 619 | 13 566 | 4,6 % | la memoria |
+| Entrenado | Prefill | LayerNorm | 1,0 | 115 | 421 | 27 % | la memoria |
+| Entrenado | Prefill | Convolución | 0,75 | 171 | 315 | 54 % | la memoria |
+| Grande | Decode, 1 | Capas lineales | 0,50 | 196 | 211 | 93 % | la memoria |
+| Grande | Decode, 1 | Atención | 0,50 | 40,2 | 211 | 19 % | la memoria |
+| Grande | Decode, 1 | LayerNorm | 0,50 | 0,626 | 211 | 0,30 % | la memoria |
+| Grande | Decode, 1 | Convolución | 0,28 | 3,03 | 119 | 2,6 % | la memoria |
+| Grande | Decode, 16 | Capas lineales | 7,8 | 267 | 3 301 | 8,1 % | la memoria |
+| Grande | Decode, 16 | Atención | 0,50 | 178 | 211 | 84 % | la memoria |
+| Grande | Decode, 16 | LayerNorm | 0,94 | 10,5 | 397 | 2,6 % | la memoria |
+| Grande | Decode, 16 | Convolución | 0,68 | 48,5 | 287 | 17 % | la memoria |
+| Grande | Prefill | Capas lineales | 256 | 1 978 | 17 608 | 11 % | el cálculo |
+| Grande | Prefill | Atención | 256 | 634 | 17 608 | 3,6 % | el cálculo |
+| Grande | Prefill | LayerNorm | 1,0 | 220 | 422 | 52 % | la memoria |
+| Grande | Prefill | Convolución | 0,75 | 285 | 316 | 90 % | la memoria |
+
+![Cada operación del motor en el roofline](../results/rtx3060ti/roofline.png)
+
+- **Las capas lineales del decode grande llegan al 93 % del techo.** Con una secuencia no queda casi nada que ganar ahí: leer los pesos lleva ese tiempo. Solo se puede ir más rápido haciendo
+  más con cada lectura, que es agrupar.
+- **Agrupar mueve a las capas lineales y no mueve a la atención.** Con 16 secuencias las lineales pasan de 0,5 a 7,8 operaciones por byte, y su techo sube 16 veces. La atención se
+  queda en 0,5, porque cada secuencia lee sus propias claves y valores.
+- **Pero a la atención igual le sirve:** pasa del 19 al 84 % del mismo techo. Una sola consulta no alcanza a ocupar la tarjeta, y 16 sí.
+- **Los dos puntos flojos** son las capas lineales con 16 filas, al 8 %, y todo el prefill, entre el 4 y el 11 %.
+- **LayerNorm y convolución con pocas filas no los frena ni la memoria ni el cálculo.** Con una fila no pasan del 3 % porque son tan chicos que el kernel termina antes de que la tarjeta se llene. Importa
+  cuántos se lanzan y no qué tan rápido calculan.
+
+La capa lineal grande, según cuántas filas se calculan juntas, contra la de PyTorch:
+
+![La capa lineal de 1 024 a 4 096 según las filas, en el motor y en PyTorch](../results/rtx3060ti/roofline_linear.png)
+
+Con una fila los dos están contra el techo. Con 16, PyTorch sigue cerca, al 64 %, y el motor se queda en el 14. Con 2 048 están al 51 y al 12 %.
+
+**Por qué el prefill queda tan abajo.** La cuenta supone que cada dato se lee una vez, y los kernels del motor leen más. El de la capa lineal vuelve a leer los pesos en cada cuadrado de 64 × 64: hace 16
+operaciones por byte, y con eso su techo sería de 6 750 GFLOP/s. El de la atención lee cada clave una vez por cada 8 consultas: 4 por byte, 1 690. Llegan al 29 y al 38 % de esos techos, así que
+tampoco es solo la memoria. Cuadrados más grandes subirían el techo, pero no alcanza con eso.
+
+### Lo que salió mal
+
+- **El primer techo de cálculo estaba mal.** Dio 15 334 GFLOP/s, menos que los 16 200 nominales, con la tarjeta por encima del reloj nominal. Mi kernel gastaba una parte de las instrucciones en contar las vueltas del
+  lazo. Con 16 pasos por vuelta dio 17 608, el 93 % de lo que daría la tarjeta a 1 950 MHz sin perder ni un ciclo. Con el techo viejo, todos los porcentajes del prefill habrían salido mejores de lo que son.
+- **El punto más importante de la figura quedaba tapado.** Las capas lineales del decode caen casi encima de la atención de 16 secuencias. Ahora se dibujan al final.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Lectura | de 400 a 430 GB/s | 422 |
+| Cálculo | de 17 000 a 19 000 GFLOP/s | 17 608 |
+| Capas lineales con una fila, modelo grande | del 85 al 95 % | 93 % |
+| Lo mismo, modelo entrenado | del 45 al 60 % | 49 % |
+| Con 16 filas, modelo grande | menos del 10 % | 8,1 % |
+| Capas lineales del prefill grande | del 10 al 13 % | 11 % |
+| La atención del decode | del 20 al 35 %, sin que agrupar cambie nada | 19 % con una secuencia y **84 % con 16** |
+| LayerNorm y convolución en el prefill grande | del 50 al 80 % | 52 y 90 % |
+| Lo mismo con una fila | menos del 5 % | 0,3 y 2,6 % |
+
+**En el decode de una secuencia el motor ya hace lo que la memoria permite. En el de 16 y en el prefill, no,** y ahí es donde PyTorch le gana.
+
+### Siguiente
+
+- Un kernel para pocas filas: es el punto con más distancia al techo en el caso que más usa el servidor.
+- Cuadrados más grandes para el prefill.

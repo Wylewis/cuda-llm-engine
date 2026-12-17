@@ -34,7 +34,9 @@ más rápido:
 - **Contra PyTorch, el motor gana donde hay poco trabajo por operación y pierde donde hay mucho.** Con una secuencia genera tokens entre
   2,4 y 8,9 veces más rápido, y sirve a 16 clientes 5,2 veces más rápido. En los prompts largos del modelo grande PyTorch gana por
   3,4 a 3,8, y en el paso de 16 secuencias con poco contexto, por el doble.
+- **En el decode de una secuencia ya no queda casi nada que ganar:** con el modelo grande las capas lineales llegan al 93 % de lo que la
+  memoria permite. En el de 16 secuencias y en el prefill llegan al 8 y al 11 %, y ahí es donde gana PyTorch.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
-Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. Falta el roofline. El
+Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. El
 capítulo 9 lo explica.
