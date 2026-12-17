@@ -55,6 +55,19 @@ tenía.
 
 {{tabla atencion}}
 
+## Desde cuándo conviene cada operación
+
+Con los kernels optimizados, solos y contando subir sus datos y bajar el resultado. «Desde» es la menor cantidad de filas con que la GPU le gana
+a la mejor CPU en esa y en todas las que siguen:
+
+{{tabla cruces}}
+
+![Las curvas de cruce de cada operación con el modelo entrenado](../results/rtx3060ti/gpu_crossover.png)
+
+Una ida y vuelta cuesta 62 µs aunque no se mueva casi nada. El LayerNorm, la convolución y los embeddings hacen tan pocas cuentas por valor
+que copiarlo cuesta más que calcularlo en la CPU: con copias no convienen nunca. Las capas lineales del modelo grande convienen desde la primera
+fila. Por eso el motor deja todo en la tarjeta, y lo único que viaja en cada paso son los tokens.
+
 ## El motor entero
 
 El tiempo hasta el primer token, agregando una optimización por vez:

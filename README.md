@@ -364,6 +364,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `kernels_threads_bench` | Cuánto gana cada operación del motor al repartirse entre hilos, según las filas y la forma de repartir |
 | `engine_threads_bench` | Cuánto gana el motor entero con varios hilos, en el prefill y en el decode |
 | `gpu_kernels_bench` | Desde cuántas filas le gana cada kernel de GPU, en su primera versión, a la CPU: solo el kernel y contando las copias |
+| `gpu_crossover_bench` | Desde cuántas filas le gana a la CPU cada kernel que usa hoy el motor, solo y contando las copias |
 | `gpu_linear_bench` | Cuánto aporta cada paso de optimización de la capa lineal en la GPU, según las filas |
 | `gpu_attention_bench` | Cuánto tarda la atención en la GPU según el largo de la secuencia, completa y con ventana |
 | `gpu_sampling_bench` | Cuánto cuesta elegir el próximo token en la CPU y en la GPU, según cuántas filas haya |
@@ -392,6 +393,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build/kernels_threads_bench --csv results/<maquina>/kernels_threads.csv
 ./build/engine_threads_bench --csv results/<maquina>/engine_threads.csv
 ./build-cuda/gpu_kernels_bench --csv results/<maquina>/gpu_kernels.csv
+./build-cuda/gpu_crossover_bench --csv results/<maquina>/gpu_crossover.csv
 ./build-cuda/gpu_linear_bench --csv results/<maquina>/gpu_linear.csv
 ./build-cuda/gpu_attention_bench --csv results/<maquina>/gpu_attention.csv
 ./build-cuda/gpu_sampling_bench --csv results/<maquina>/gpu_sampling.csv

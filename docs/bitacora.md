@@ -4702,3 +4702,100 @@ tampoco es solo la memoria. Cuadrados más grandes subirían el techo, pero no a
 
 - Un kernel para pocas filas: es el punto con más distancia al techo en el caso que más usa el servidor.
 - Cuadrados más grandes para el prefill.
+
+## 26. Desde qué tamaño conviene cada kernel, contando las copias
+
+- **Fecha:** 2026-12-17
+- **Benchmark:** `gpu_crossover_bench`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`gpu_crossover.csv`](../results/rtx3060ti/gpu_crossover.csv)
+- **Figuras:** [`gpu_crossover.png`](../results/rtx3060ti/gpu_crossover.png) y [`gpu_crossover_big.png`](../results/rtx3060ti/gpu_crossover_big.png)
+
+### Pregunta
+
+La entrada 11 midió desde cuántas filas le gana a la CPU cada kernel en su primera versión. Con los kernels que el motor usa hoy, ¿desde cuántas, solos y contando lo que
+cuesta subir sus datos y bajar el resultado?
+
+### Qué esperaba
+
+Escrito antes de medir. Las copias cuestan unos 30 µs cada una más 0,11 µs por KB (entrada 1), y el kernel más chico, 7:
+
+- **Las capas lineales solas:** ganan desde la primera fila, salvo `proj` en el modelo entrenado, que la CPU hace en 6,4 µs: desde 2.
+- **Las capas lineales con copias, modelo entrenado:** unos 65 µs como mínimo, y 95 las que suman a lo que había, porque suben dos arreglos. Desde 2 o 4 filas en `qkv` y `fc1`; desde
+  4 en `fc2`; entre 16 y 32 en `proj`.
+- **Con copias, modelo grande:** desde la primera fila, menos `proj`.
+- **El LayerNorm:** solo, desde 16 o 32 filas. Con copias, nunca: cada fila cuesta más copiarla que calcularla en la CPU.
+- **La convolución y los embeddings con copias:** nunca, por lo mismo.
+- **La atención:** sola, desde entre 4 y 16 posiciones; con copias, entre 16 y 64 en el modelo entrenado.
+- **Con 256 filas y copias,** `fc1` del modelo entrenado entre 3 y 5 veces más rápida que la CPU con hilos, contra 1,3 sin optimizar.
+
+### Cómo se midió
+
+Cada operación como la lanza el motor: las capas lineales ya incluyen la GELU o la suma que les sigue, y la atención, guardar las claves y los valores. Con copias quiere
+decir subir todo lo que recibe, también lo que ya había en la salida si le suma, y bajar el resultado. Los pesos están siempre en la tarjeta.
+
+La mejor CPU es la más rápida entre un hilo, 8 y 16, medidos en la misma corrida. Los valores son al azar, con las formas del modelo entrenado y del grande, y el resultado de la GPU se compara con el de
+la CPU en cada caso. Medianas de 20 corridas. Dos tandas completas, se versiona la segunda; el cambio típico es de 0,8 %.
+
+### Resultado
+
+«Desde» es la menor cantidad de filas con que gana en esa y en todas las que siguen.
+
+| Modelo | Operación | Gana desde, sola | Gana desde, con copias | Veces con 256 filas, sola | Con copias |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| Entrenado | Lineal de consultas, claves y valores | 1 | 8 | 8,8 | 2,6 |
+| Entrenado | Lineal de salida de la atención | 2 | 256 | 7,5 | 1,6 |
+| Entrenado | Lineal que abre el MLP, con GELU | 1 | 8 | 19 | 5,0 |
+| Entrenado | Lineal que cierra el MLP | 1 | 8 | 4,9 | 2,1 |
+| Entrenado | Lineal de los logits | 1 | 8 | 11 | 2,9 |
+| Entrenado | Atención | 16 | 64 | 13 | 3,4 |
+| Entrenado | LayerNorm | 32 | nunca | 15 | 0,80 |
+| Entrenado | Convolución | 32 | nunca | 9,7 | 0,35 |
+| Entrenado | Embeddings | 256 | nunca | 1,3 | 0,12 |
+| Grande | Lineal de consultas, claves y valores | 1 | 1 | 10 | 6,7 |
+| Grande | Lineal de salida de la atención | 1 | 2 | 12 | 5,2 |
+| Grande | Lineal que abre el MLP, con GELU | 1 | 1 | 13 | 8,1 |
+| Grande | Lineal que cierra el MLP | 1 | 1 | 11 | 7,6 |
+| Grande | Lineal de los logits | 1 | 1 | 12 | 6,1 |
+| Grande | Atención | 8 | 32 | 10 | 3,6 |
+| Grande | LayerNorm | 8 | nunca | 20 | 0,69 |
+| Grande | Convolución | 8 | nunca | 27 | 0,41 |
+| Grande | Embeddings | 64 | nunca | 4,3 | 0,19 |
+
+![Las curvas de cruce de cada operación con el modelo entrenado](../results/rtx3060ti/gpu_crossover.png)
+
+![Las curvas de cruce de cada operación con el modelo grande](../results/rtx3060ti/gpu_crossover_big.png)
+
+- **Una ida y vuelta cuesta 62 µs aunque no se mueva casi nada,** y el kernel más chico 7,4. Con copias, ese es el piso contra el que compite la CPU.
+- **El LayerNorm, la convolución y los embeddings no convienen nunca con copias.** Con 256 filas el LayerNorm tarda 7 µs en la tarjeta y 137 con sus copias; la CPU, 109. Hacen tan
+  pocas cuentas por valor que copiarlo cuesta más que calcularlo.
+- **Las capas lineales del modelo grande convienen desde la primera fila, aun con copias.** Una fila de la que abre el MLP son 4 millones de productos: 811 µs en la CPU y 128 con copias.
+- **Por eso el motor deja todo en la tarjeta.** Sueltas y con copias, cuatro de las nueve operaciones del modelo entrenado recién convienen desde 8 filas, dos necesitan más y tres no convienen nunca. Dentro del motor viajan solo los tokens, que son
+  el 0,2 % del tiempo (entrada 24).
+
+La salida de la atención es un caso de empate: con el modelo entrenado y copias gana con 32 y con 64 filas, pierde por 1 % con 128 y vuelve a ganar con 256.
+
+### Lo que salió mal
+
+- **Con 8 hilos la CPU dio dos tiempos distintos** en las capas lineales grandes: con 128 filas, 1,7 ms en una tanda y 3,5 en la otra. El procesador tiene dos grupos de cuatro núcleos, cada uno con su
+  caché, y supongo que depende de cómo caen los hilos; no lo comprobé. Cambia por cuánto gana la GPU en esos casos, entre 14 y 19 veces en la que abre el MLP, y no quién gana. La única que cambió de ganador es la
+  convolución grande con 2 048 filas y copias, que queda en empate.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Capas lineales solas, modelo entrenado | desde 1 fila; `proj`, desde 2 | igual |
+| `qkv`, `fc1` y `fc2` con copias | desde 2 o 4 filas | desde 8; con 2 y 4, `fc1` empata |
+| `proj` con copias | desde 16 o 32 | desde 32, con un empate en 128 |
+| Capas lineales del modelo grande con copias | desde 1; `proj`, después | desde 1; `proj`, desde 2 |
+| LayerNorm | solo, desde 16 o 32; con copias, nunca | 32, y 8 en el grande; nunca |
+| Convolución y embeddings con copias | nunca | nunca |
+| Atención | sola, de 4 a 16; con copias, de 16 a 64 | 16 y 8; 64 y 32 |
+| `fc1` con 256 filas y copias | de 3 a 5 veces | 3,8 y 5,0 en las dos tandas |
+
+**La GPU conviene cuando se calcula mucho por cada valor que se mueve.** Es la misma cuenta del roofline, con el cable en lugar de la memoria de la tarjeta.
+
+### Siguiente
+
+- Codificar el corpus con `tokenizers`, que es otra comparación que falta.
