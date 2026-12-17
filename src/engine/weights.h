@@ -115,4 +115,11 @@ class Weights {
 // entrenado: sirven para probar y para medir sin depender de un archivo.
 Weights random_weights(const Config& config, std::uint32_t seed);
 
+// Un modelo sin entrenar, con los pesos del tamano que les da PyTorch al
+// crearlo: LayerNorm neutro, sesgos en cero y desvio de 0.02 en las matrices.
+// Es para medir los modelos grandes: con los de random_weights sus puntajes de
+// atencion serian enormes, y el softmax daria numeros denormales, que la CPU
+// multiplica mucho mas despacio.
+Weights untrained_weights(const Config& config, std::uint32_t seed);
+
 }

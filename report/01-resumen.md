@@ -14,7 +14,7 @@ El servidor, con clientes que mandan una petición tras otra:
 
 {{tabla servidor}}
 
-**El veredicto, en cuatro frases:**
+**El veredicto:**
 
 - **La GPU conviene cuando tiene mucho trabajo por cada kernel que se lanza.** Lanzar uno cuesta 7 µs aunque no
   haga nada, y un paso de una sola secuencia es casi todo eso.
@@ -22,6 +22,8 @@ El servidor, con clientes que mandan una petición tras otra:
   el paso de decode perdía. Optimizada gana por 10,7 y por 2,6.
 - **Agrupar peticiones es lo que hace rendir a la tarjeta.** Con 64 secuencias en un mismo paso salen 32 veces más
   tokens por segundo que haciéndolas de a una.
+- **Con un modelo grande, optimizar decide el resultado.** Con 154 millones de parámetros y 2 048 tokens la versión
+  optimizada es 12 veces más rápida que la CPU con 16 hilos; la primera versión, dos veces más lenta.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
 Todavía faltan tres cosas que pide el enunciado: las mediciones en la T4 de Colab, la comparación de tiempos

@@ -1,6 +1,8 @@
 // La lectura del archivo de pesos: el orden de los tensores, el archivo del
 // modelo entrenado y los archivos que tiene que rechazar.
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -299,6 +301,53 @@ void test_random_weights() {
   }));
 }
 
+// Los pesos para medir: como los de un modelo de PyTorch recien creado.
+void test_untrained_weights() {
+  Config config;
+  config.vocab_size = 100;
+  config.d_model = 64;
+  config.n_layers = 2;
+  config.n_heads = 4;
+  config.context = 32;
+  config.conv_width = 4;
+  const Weights weights = engine::untrained_weights(config, 5);
+  EXPECT_TRUE(weights.config() == config);
+  const auto deviation = [](const float* values, int count) {
+    double squares = 0.0;
+    for (int i = 0; i < count; ++i) {
+      squares += static_cast<double>(values[i]) * values[i];
+    }
+    return std::sqrt(squares / count);
+  };
+  const auto all_equal = [](const float* values, int count, float expected) {
+    return std::all_of(values, values + count, [expected](float value) {
+      return value == expected;
+    });
+  };
+  const int d = config.d_model;
+  EXPECT_TRUE(std::fabs(deviation(weights.tok_emb(), 100 * d) - 0.02) < 0.001);
+  EXPECT_TRUE(std::fabs(deviation(weights.pos_emb(), 32 * d) - 0.02) < 0.001);
+  for (int index = 0; index < config.n_layers; ++index) {
+    const engine::LayerWeights& layer = weights.layer(index);
+    EXPECT_TRUE(all_equal(layer.ln1_weight, d, 1.f) && all_equal(layer.ln1_bias, d, 0.f));
+    EXPECT_TRUE(std::fabs(deviation(layer.conv_weight, 4 * d) - 0.5) < 0.08);
+    EXPECT_TRUE(all_equal(layer.conv_bias, d, 0.f));
+    EXPECT_TRUE(all_equal(layer.ln2_weight, d, 1.f) && all_equal(layer.ln2_bias, d, 0.f));
+    EXPECT_TRUE(std::fabs(deviation(layer.qkv_weight, 3 * d * d) - 0.02) < 0.001);
+    EXPECT_TRUE(all_equal(layer.qkv_bias, 3 * d, 0.f));
+    EXPECT_TRUE(std::fabs(deviation(layer.proj_weight, d * d) - 0.02) < 0.001);
+    EXPECT_TRUE(all_equal(layer.proj_bias, d, 0.f));
+    EXPECT_TRUE(all_equal(layer.ln3_weight, d, 1.f) && all_equal(layer.ln3_bias, d, 0.f));
+    EXPECT_TRUE(std::fabs(deviation(layer.fc1_weight, 4 * d * d) - 0.02) < 0.001);
+    EXPECT_TRUE(all_equal(layer.fc1_bias, 4 * d, 0.f));
+    EXPECT_TRUE(std::fabs(deviation(layer.fc2_weight, 4 * d * d) - 0.02) < 0.001);
+    EXPECT_TRUE(all_equal(layer.fc2_bias, d, 0.f));
+  }
+  EXPECT_TRUE(all_equal(weights.ln_f_weight(), d, 1.f) && all_equal(weights.ln_f_bias(), d, 0.f));
+  const Weights again = engine::untrained_weights(config, 5);
+  EXPECT_TRUE(std::equal(again.tok_emb(), again.tok_emb() + 100 * d, weights.tok_emb()));
+}
+
 }
 
 int main() {
@@ -310,5 +359,6 @@ int main() {
   test_load_files();
   test_trained_model();
   test_random_weights();
+  test_untrained_weights();
   return test::finish("weights_test");
 }

@@ -7,6 +7,7 @@
 | El mismo kernel de CPU medía hasta 57 % más lento según el programa | Se midió en dos ejecutables | Dónde quedaba su lazo en el ejecutable | `-falign-loops=64`, fijo para todo |
 | La forma rápida de la capa lineal daba otros bits en la Mac | Una prueba que exige igualdad exacta | El compilador fundía multiplicación y suma en un lazo y en el otro no | `-ffp-contract=off` |
 | El mismo kernel de GPU tardaba hasta 9,5 veces más, con poca dispersión | Se repitió tras 2 s de reposo mirando el reloj | La tarjeta baja a 210 MHz cuando descansa y tarda en volver | Medio segundo de trabajo antes de medir y corridas de 20 ms |
+| Con 12 capas el prefill tardaba 2,6 veces lo que con 6 | Se midió el mismo modelo antes y después de calentar la tarjeta, mirando el reloj | A 90 °C la tarjeta bajó de 1 965 a 1 410 MHz | Esperar a que se enfríe. Se repitieron 220 casos anteriores: solo cambió la capa más grande, un 16 % |
 | Dos hilos eran más lentos que uno en una capa | Se separaron las salidas de cada hilo | Falso compartido: los dos escribían en la misma línea de caché | Repartir por filas |
 | Un prefill de 16 tokens salió más lento que antes de optimizar | La medición del motor entero | El límite para elegir el kernel miraba las filas y no las salidas | Regla por cantidad de salidas. Pasó otra vez con la atención |
 | La emulación compilaba código que `nvcc` rechazaba | Al compilar en la PC | `warpSize` no es una constante en CUDA 12.1 | Una constante propia |
@@ -20,8 +21,8 @@
 
 - **La PC comete errores al azar.** Una prueba falló una vez y pasó las 19 siguientes; el compilador se cayó una vez; 3 de
   336 figuras salieron con 4 u 8 píxeles cambiados. Los píxeles muestran un patrón, siempre el mismo byte de cada 8 a lo
-  largo de una línea de caché, y Windows tuvo varios pantallazos azules. Todo apunta a un módulo de memoria, y falta
-  confirmarlo. Mientras tanto, lo que falla se repite y se informa, y cada benchmark compara sus resultados con los de la
+  largo de una línea de caché, y Windows tuvo varios pantallazos azules. Después de un reinicio se probaron casi 19 GB de
+  memoria a la vez, los 16 procesadores y otras 940 figuras, y no apareció ningún error. La causa sigue sin conocerse. Mientras tanto, lo que falla se repite y se informa, y cada benchmark compara sus resultados con los de la
   CPU en la misma corrida.
 - **Una capa tarda 3,5 % más que la suma de sus operaciones** aunque el modelo entre entero en la caché (entrada 8).
 - **Unos 48 ms del prefill en un hilo no están en ninguna operación medida.** Con hilos se reparten, así que están dentro

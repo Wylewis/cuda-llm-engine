@@ -1,5 +1,6 @@
 #include "src/engine/weights.h"
 
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -170,6 +171,51 @@ Weights random_weights(const Config& config, std::uint32_t seed) {
     // Los 24 bits altos, llevados a [-0.25, 0.25).
     value = (static_cast<float>(state >> 8) / 16777216.0f - 0.5f) * 0.5f;
   }
+  return Weights(config, std::move(values));
+}
+
+Weights untrained_weights(const Config& config, std::uint32_t seed) {
+  if (!is_valid(config)) {
+    throw std::invalid_argument("la configuracion del modelo no es valida: " + describe(config));
+  }
+  std::vector<float> values;
+  values.reserve(Weights::parameter_count(config));
+  std::uint32_t state = seed;
+  // Uniforme: con el mismo desvio alcanza, y no depende de la biblioteca.
+  const auto random = [&](std::size_t count, float deviation) {
+    const float limit = deviation * std::sqrt(3.f);
+    for (std::size_t i = 0; i < count; ++i) {
+      state = state * 1664525u + 1013904223u;
+      values.push_back((static_cast<float>(state >> 8) / 8388608.0f - 1.f) * limit);
+    }
+  };
+  const auto constant = [&](std::size_t count, float value) {
+    values.insert(values.end(), count, value);
+  };
+  const std::size_t d = static_cast<std::size_t>(config.d_model);
+  const std::size_t width = static_cast<std::size_t>(config.conv_width);
+  const auto layer_norm = [&] {
+    constant(d, 1.f);
+    constant(d, 0.f);
+  };
+  const auto linear = [&](std::size_t in, std::size_t out) {
+    random(out * in, 0.02f);
+    constant(out, 0.f);
+  };
+  random(static_cast<std::size_t>(config.vocab_size) * d, 0.02f);
+  random(static_cast<std::size_t>(config.context) * d, 0.02f);
+  for (int layer = 0; layer < config.n_layers; ++layer) {
+    layer_norm();
+    random(d * width, 1.f / std::sqrt(static_cast<float>(config.conv_width)));
+    constant(d, 0.f);
+    layer_norm();
+    linear(d, 3 * d);
+    linear(d, d);
+    layer_norm();
+    linear(d, 4 * d);
+    linear(4 * d, d);
+  }
+  layer_norm();
   return Weights(config, std::move(values));
 }
 

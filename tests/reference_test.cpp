@@ -2,6 +2,7 @@
 // compara los logits de la ultima posicion y los tokens que el modelo genera
 // eligiendo siempre el mas probable. Lo hace con el modelo entrenado y con los
 // modelos minimos de tests/fixtures, que cubren lo que el entrenado no usa.
+//   reference_test [CARPETA...]   otros modelos, en lugar de esos
 
 #include <algorithm>
 #include <cmath>
@@ -10,6 +11,7 @@
 #include <exception>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "expect.h"
@@ -81,15 +83,14 @@ void check_entry(const engine::CpuEngine& engine, const test::Json& entry) {
   }
 }
 
-void check_model(const std::string& model) {
-  const std::string directory = std::string(REPO_ROOT) + "/" + model;
+void check_model(const std::string& directory) {
   const engine::Weights weights = engine::Weights::load(directory + "/weights.bin");
   const test::Json reference = test::read_json(directory + "/reference.json");
   const engine::Config& config = weights.config();
   EXPECT_TRUE(test::config_of(reference.at("config")) == config);
 
   std::printf("%s: d_model %d, %d capas, %d cabezas, contexto %d, filtro %d, ventana %d\n",
-              model.c_str(),
+              directory.c_str(),
               config.d_model,
               config.n_layers,
               config.n_heads,
@@ -105,11 +106,17 @@ void check_model(const std::string& model) {
     int threads;
   };
 
-  const Kind kinds[] = {
+  std::vector<Kind> kinds = {
       {"capas lineales de referencia", engine::LinearKernel::Reference, 1},
       {"capas lineales rapidas", engine::LinearKernel::Fast, 1},
       {"capas lineales rapidas, 4 hilos", engine::LinearKernel::Fast, 4},
   };
+  if (config.d_model > 256) {
+    // Con los modelos grandes un hilo tarda minutos. Las tres formas dan los
+    // mismos bits, y eso ya lo exigen las pruebas de los kernels.
+    const int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    kinds = {{"capas lineales rapidas, con todos los hilos", engine::LinearKernel::Fast, threads}};
+  }
   for (const Kind& kind : kinds) {
     std::printf("  %s\n", kind.name);
     std::printf("  prompt  error absoluto  error relativo  logit max  tokens iguales\n");
@@ -122,10 +129,10 @@ void check_model(const std::string& model) {
 
 }
 
-int main() {
+int main(int argc, char** argv) {
   try {
-    for (const char* model : test::REFERENCE_MODELS) {
-      check_model(model);
+    for (const std::string& directory : test::model_directories(argc, argv)) {
+      check_model(directory);
     }
     std::printf("limites: %.0e de error absoluto y %.0e de error relativo al mayor logit\n",
                 static_cast<double>(test::ABSOLUTE_TOLERANCE),

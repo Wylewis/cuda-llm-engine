@@ -28,6 +28,19 @@ inline const char* const REFERENCE_MODELS[] = {
     "tests/fixtures/wide_conv",
 };
 
+// Los modelos que se comparan: las carpetas que se le pasan al programa o, sin
+// ninguna, los del repositorio. Los grandes no estan en el repositorio: los
+// genera tools/export_scale_models.sh.
+inline std::vector<std::string> model_directories(int argc, char** argv) {
+  std::vector<std::string> directories(argv + 1, argv + argc);
+  if (directories.empty()) {
+    for (const char* const model : REFERENCE_MODELS) {
+      directories.push_back(std::string(REPO_ROOT) + "/" + model);
+    }
+  }
+  return directories;
+}
+
 inline std::vector<engine::Token> tokens_of(const Json& list) {
   std::vector<engine::Token> tokens;
   for (const Json& item : list.items) {

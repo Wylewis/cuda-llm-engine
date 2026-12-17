@@ -6,14 +6,13 @@
 |---|---|
 | Las mediciones en la T4 y el cuaderno de Colab | Falta una sesión de Colab |
 | Los tiempos de PyTorch y la tabla de escenarios S1 a S7 | Falta correr `bench_torch.py`, en las dos máquinas |
-| Los modelos grandes, hasta `d_model` 1 024, 12 capas y 2 048 posiciones | El motor los acepta, pero falta generarlos, compararlos y medirlos |
 | La comparación con `tokenizers` de Hugging Face | No llegó a correrse en la PC |
 | Las líneas de tiempo de Nsight y el roofline | Necesitan los puntos anteriores |
 
 ## Límites de lo medido
 
 - Es una sola tarjeta, bajo WSL 2, donde el controlador de Windows decide el reloj.
-- El modelo es chico. Su capa lineal más grande tiene 262 144 pesos, y ahí la tarjeta no llega a ocuparse.
+- El modelo entrenado es chico. Su capa lineal más grande tiene 262 144 pesos, y ahí la tarjeta no llega a ocuparse.
 - El tiempo de espera de los clientes se midió dentro del mismo proceso, sin red.
 
 ## Lo que conviene hacer después

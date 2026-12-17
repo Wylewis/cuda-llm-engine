@@ -1,6 +1,6 @@
 # Los experimentos que más enseñaron
 
-Cada medición empezó con una pregunta y con lo que se esperaba, escrito antes de medir. Las 21 entradas están completas
+Cada medición empezó con una pregunta y con lo que se esperaba, escrito antes de medir. Todas las entradas están completas
 en el capítulo 10. Estas son las que cambiaron el rumbo.
 
 **Cuánto cuesta lanzar un kernel** (entrada 1). Entre 7 y 8,5 µs aunque no haga nada, y unos 30 cada copia. De ahí salieron
