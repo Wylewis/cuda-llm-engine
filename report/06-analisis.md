@@ -106,6 +106,8 @@ Con 2 048 tokens y el modelo de 154 millones de parámetros, la GPU da el primer
 
 **Conviene en la GPU** aprender los merges, 9 veces más rápido que con 16 hilos. **Conviene poco** codificar el corpus
 entero, 1,4 veces. **No conviene** codificar un prompt: son 768 merges y cada uno lanza tres kernels, 52 ms contra 0,05.
+Esas 9 veces son contra el mismo algoritmo. `tokenizers`, que trabaja solo con las palabras distintas, queda a 2,2 de la GPU sin salir
+de la CPU.
 
 Con 16 clientes la mitad de las peticiones espera en la cola menos de 0,9 ms, recibe su primer token antes de 1,8 y
 termina antes de 55: casi todo es generar los demás tokens. Con más clientes que lugares cambia del todo. Con 64
