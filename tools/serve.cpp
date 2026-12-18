@@ -1,6 +1,7 @@
 // Una demostracion del servidor: varios hilos cliente le mandan prompts a la
 // vez y cada uno espera sus respuestas, mientras se escriben las metricas.
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -30,12 +31,15 @@ struct Options {
   int requests = 3;
   int tokens = 100;
   int period_ms = 100;
+  int show = -1;  // cuantas respuestas se escriben; negativo, todas
   float temperature = 0.8f;
   float top_p = 0.9f;
 };
 
+// Ninguno termina en punto: el modelo aprendio que un punto sin espacio detras
+// cierra el cuento, y contestaria vacio (entrada 28 de docs/bitacora.md).
 const char* const PROMPTS[] = {
-    "Once upon a time, there was a little girl named Lily.",
+    "Once upon a time, there was a little girl named Lily. She",
     "Tom had a big red ball. He wanted to",
     "The sun was hot and the dog was",
     "One day, a bird saw a small fish in the",
@@ -57,6 +61,7 @@ void print_usage() {
       "  --temperature T  0 elige siempre el token mas probable (%.1f)\n"
       "  --top-p P        (%.1f)\n"
       "  --period MS      cada cuanto se escriben las metricas (%d)\n"
+      "  --show N         escribe solo las primeras N respuestas; las demas se cuentan igual\n"
       "Las respuestas salen a medida que llegan; las metricas, por la salida de error.\n",
       defaults.slots,
       defaults.clients,
@@ -114,6 +119,8 @@ Options parse_options(const std::vector<std::string>& arguments) {
       options.tokens = parse_count(value);
     } else if (name == "--period") {
       options.period_ms = parse_count(value);
+    } else if (name == "--show") {
+      options.show = value == "0" ? 0 : parse_count(value);
     } else if (name == "--temperature") {
       options.temperature = parse_number(value);
     } else if (name == "--top-p") {
@@ -138,6 +145,12 @@ const char* name_of(server::Finish finish) {
       return "contexto lleno";
   }
   return "";
+}
+
+// En cuantos milisegundos ya habia llegado esa parte de las respuestas.
+double percentile(std::vector<double> values, double share) {
+  std::sort(values.begin(), values.end());
+  return values[static_cast<std::size_t>(share * static_cast<double>(values.size() - 1))];
 }
 
 // Las respuestas de todos los clientes, para el resumen.
@@ -166,6 +179,11 @@ void run_client(server::Server& server, const Options& options, int client, Resu
     try {
       const server::Completion completion = futures[i].get();
       const std::lock_guard<std::mutex> lock(results.mutex);
+      results.completions.push_back(completion);
+      if (options.show >= 0 &&
+          results.completions.size() > static_cast<std::size_t>(options.show)) {
+        continue;
+      }
       std::printf(
           "\n[cliente %d, peticion %zu] cola %.1f ms, primer token %.1f ms, total %.1f ms, "
           "%d tokens, %s\n%s%s\n",
@@ -178,7 +196,6 @@ void run_client(server::Server& server, const Options& options, int client, Resu
           name_of(completion.finish),
           prompts[i].c_str(),
           completion.text.c_str());
-      results.completions.push_back(completion);
     } catch (const std::exception& error) {
       const std::lock_guard<std::mutex> lock(results.mutex);
       results.errors.push_back(error.what());
@@ -232,6 +249,20 @@ int serve(const Options& options) {
     std::printf("lote medio   %.2f de %d lugares\n",
                 static_cast<double>(metrics.step_entries) / static_cast<double>(metrics.steps),
                 options.slots);
+  }
+  if (!results.completions.empty()) {
+    std::vector<double> first;
+    std::vector<double> total;
+    for (const server::Completion& completion : results.completions) {
+      first.push_back(completion.first_token_ms);
+      total.push_back(completion.total_ms);
+    }
+    std::printf("primer token la mitad antes de %.1f ms y el 95 %% antes de %.1f\n",
+                percentile(first, 0.5),
+                percentile(first, 0.95));
+    std::printf("respuesta    la mitad antes de %.1f ms y el 95 %% antes de %.1f\n",
+                percentile(total, 0.5),
+                percentile(total, 0.95));
   }
   for (const std::string& error : results.errors) {
     std::fprintf(stderr, "error: %s\n", error.c_str());
