@@ -36,6 +36,8 @@ más rápido:
   3,4 a 3,8, y en el paso de 16 secuencias con poco contexto, por el doble.
 - **En el decode de una secuencia ya no queda casi nada que ganar:** con el modelo grande las capas lineales llegan al 93 % de lo que la
   memoria permite. En el de 16 secuencias y en el prefill llegan al 8 y al 11 %, y ahí es donde gana PyTorch.
+- **Elegir mejor qué calcular puede valer más que una tarjeta.** El 20 de S6 es contra `tokenizers` como la llama el script del curso. Usada con sus
+  hilos aprende los merges en 1,1 s, y la ventaja de la GPU es de 2,2 veces.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
 Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. El

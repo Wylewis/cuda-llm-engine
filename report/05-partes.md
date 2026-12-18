@@ -125,6 +125,14 @@ deja de mejorar en 8 hilos: cada uno tiene su tabla de 4 MB y las 16 juntas no e
 En la GPU, volver a contar el texto entero en cada merge ya es 5,9 veces más rápido que los 16 hilos haciendo lo mismo.
 Corregir solo los pares que cambiaron ahorra otro 35 %. Desde ahí manda reescribir el texto, que es el 81 % del tiempo.
 
+Contra la biblioteca `tokenizers` de Hugging Face, que corre en la CPU:
+
+{{tabla tokenizers}}
+
+Con los mismos merges da exactamente los mismos 6 502 281 tokens, y codifica un 22 % más rápido que este proyecto con 16 hilos. Al aprender, la GPU le
+gana por 2,2 veces, no más, porque la biblioteca hace mucho menos trabajo. El corpus tiene 5,4 millones de palabras y solo 13 127 distintas: las cuenta
+una vez y aplica cada merge sobre 91 KB en lugar de 22 MB. A cambio, ningún merge suyo puede cruzar un espacio.
+
 ## El servidor
 
 El planificador agrega 1,7 µs a un paso con 64 peticiones que tarda 1 482: el 0,12 %. Contar cada token con un atómico

@@ -298,8 +298,9 @@ columnas quiere decir que el motor es más rápido:
 
 El motor gana donde hay poco trabajo por operación, porque lanza menos kernels y le cuesta menos lanzarlos. PyTorch gana los
 prompts largos del modelo grande: su producto de matrices llega al 55 % de lo nominal de la tarjeta y el nuestro, al 13. También
-gana por el doble el paso de 16 secuencias del modelo grande cuando el contexto es corto, un caso que la tabla no tiene. El porqué
-de cada renglón está en las entradas 23 y 24 de la [bitácora](docs/bitacora.md). Para repetirlo hacen falta PyTorch y
+gana por el doble el paso de 16 secuencias del modelo grande cuando el contexto es corto, un caso que la tabla no tiene. Y el 20 de
+S6 es contra `tokenizers` como la llama el script del curso, con el corpus en un solo texto: con los cuentos por separado usa sus hilos
+y la ventaja es de 2,2 veces. El porqué de cada renglón está en las entradas 23, 24 y 27 de la [bitácora](docs/bitacora.md). Para repetirlo hacen falta PyTorch y
 `pip install tokenizers`:
 
 ```
@@ -307,6 +308,7 @@ de cada renglón está en las entradas 23 y 24 de la [bitácora](docs/bitacora.m
 ./build-cuda/scoreboard_bench --csv results/<maquina>/scoreboard.csv
 ./bench/torch_scoreboard.sh <entrenado>.pt export/scale_1024x12/model.pt data/corpus.txt results/<maquina>/torch_scoreboard.csv
 python3 bench/torch_kernels.py --csv results/<maquina>/torch_kernels.csv
+python3 bench/hf_tokenizers_bench.py --csv results/<maquina>/hf_tokenizers.csv
 python3 report/build.py --tabla pytorch
 ```
 

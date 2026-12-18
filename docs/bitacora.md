@@ -4385,6 +4385,8 @@ tandas es de 0,4 % en el motor y 1,9 % en PyTorch.
 Una ventaja para PyTorch y una para el motor: en S5 el motor cuenta también subir los parámetros y bajar los tokens, y PyTorch los deja en la
 tarjeta; en S6 `tokenizers` corre en la CPU, porque no tiene versión de GPU.
 
+**Corrección del 2026-12-17:** en S6 el script le pasa el corpus a `tokenizers` como un solo texto, y así no puede usar los hilos. Con los cuentos por separado tarda 1,14 s y no 10,4. Lo cuenta la entrada 27.
+
 ### Resultado
 
 |  | Qué se mide | Tamaño | Motor | PyTorch | Compilado | PyTorch / motor | El mejor de los dos / motor |
@@ -4799,3 +4801,71 @@ La salida de la atención es un caso de empate: con el modelo entrenado y copias
 ### Siguiente
 
 - Codificar el corpus con `tokenizers`, que es otra comparación que falta.
+
+## 27. El tokenizador contra `tokenizers` de Hugging Face
+
+- **Fecha:** 2026-12-17
+- **Benchmark:** `hf_tokenizers_bench.py`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`hf_tokenizers.csv`](../results/rtx3060ti/hf_tokenizers.csv)
+
+### Pregunta
+
+La entrada 23 comparó aprender 768 merges con la biblioteca `tokenizers`. ¿Y con 256 y 512? ¿Y codificar el corpus entero, si los dos tienen que dar los mismos tokens?
+
+### Qué esperaba
+
+Escrito antes de medir. La biblioteca está en Rust, corre en la CPU y reparte los cuentos entre hilos:
+
+- **Aprender:** entre 8 y 11 s con cualquier cantidad de merges, porque lo que tarda es cortar el texto en palabras y contarlas. La GPU, de 12 a 25 veces más rápida.
+- **Codificar con sus propios merges,** que es como se usa: entre 1 y 2 s con 16 hilos y entre 8 y 15 con uno. Más lenta que este tokenizador, que tarda 0,60 s con 16 hilos y 0,43 en la GPU.
+- **Codificar con los merges de este proyecto:** más lento, entre 1,5 y 4 s con 16 hilos. Sin cortar en palabras, cada cuento es una sola palabra larga y no hay repetidas que aprovechar.
+- **Los tokens:** con los mismos merges, idénticos a los 6 502 281 de este proyecto.
+
+### Cómo se midió
+
+`tokenizers` 0.23.3, sobre los 27 630 cuentos del corpus por separado, con un hilo y con 16. Aprende como se usa normalmente: primero corta el texto en palabras. Codifica de dos maneras: con los merges que
+aprendió ella, y con los de este proyecto y sin cortar en palabras. En la segunda los tokens tienen que ser los mismos, y el programa se detiene si uno solo cambia.
+
+Medianas de 10 corridas, que incluyen convertir el resultado a objetos de Python. Dos tandas, se versiona la segunda; ningún tiempo cambió más de 5 %. Los de este proyecto son los de las entradas 2, 20 y 21.
+
+### Resultado
+
+|  | 256 merges | 512 merges | 768 merges | Codificar el corpus |
+| :--- | ---: | ---: | ---: | ---: |
+| Este proyecto, un hilo | 8,71 s | 14,4 s | 20,5 s | 5,08 MB/s |
+| Este proyecto, 16 hilos | 1,06 s | 2,43 s | 4,87 s | 37,3 MB/s |
+| Este proyecto, GPU | 239 ms | 378 ms | 529 ms | 51,5 MB/s |
+| `tokenizers`, un hilo | 4,71 s | 4,49 s | 4,46 s | 2,64 MB/s |
+| `tokenizers`, 16 hilos | 828 ms | 976 ms | 1,14 s | 24,6 MB/s |
+| `tokenizers` con nuestros merges, un hilo | — | — | — | 5,93 MB/s |
+| `tokenizers` con nuestros merges, 16 hilos | — | — | — | 45,5 MB/s |
+
+- **Con los mismos merges salen los mismos 6 502 281 tokens.** Es otra comprobación del tokenizador, contra un programa escrito por otros.
+- **Al codificar, la biblioteca le gana a la CPU de este proyecto** por 17 % en un hilo y por 22 % con 16. La GPU le gana a ella por 13 %.
+- **Al aprender, la GPU gana por 2,2 veces con 768 merges y por 3,5 con 256.** Con más merges la ventaja baja, porque a la biblioteca casi no le cuestan.
+
+**Por qué aprende tan rápido en una CPU.** El corpus tiene 5,4 millones de palabras, pero solo 13 127 distintas, que juntas son 91 KB. La biblioteca las cuenta una vez y después aplica cada merge a esas 91 KB. Este proyecto
+reescribe el texto entero, que son 22 MB al empezar. No es la misma cuenta: cortando en palabras ningún merge puede cruzar un espacio, y aquí varios lo hacen, como `", and the "`. Por eso los merges de este proyecto comprimen
+más, 3,40 bytes por token contra 3,18.
+
+### Lo que salió mal
+
+- **La ventaja de 20 veces de la entrada 23 no es justa.** Ahí la biblioteca tardaba 10,4 s porque el script del curso le pasa el corpus como un solo texto de 22 MB, y así no puede repartirlo entre hilos. Con los cuentos
+  por separado tarda 1,14. La medición estaba bien hecha y la tabla la conserva, porque es el escenario que define el enunciado; pero usada como corresponde la diferencia es de 2,2 veces.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Aprender con la biblioteca | de 8 a 11 s con cualquier cantidad | 4,5 s con un hilo y **1,1 con 16**; casi no depende de la cantidad |
+| Cuánto gana la GPU al aprender | de 12 a 25 veces | de 2,2 a 3,5 |
+| Codificar con sus merges | de 1 a 2 s con 16 hilos, de 8 a 15 con uno | 0,90 y 8,4 s |
+| Codificar con los nuestros | de 1,5 a 4 s con 16 hilos, más lento que con los suyos | 0,49 s: casi el doble de **rápido** |
+| Los tokens | idénticos | idénticos |
+
+**Elegir mejor qué calcular valió más que calcularlo en una tarjeta.** Con 240 veces menos texto, 16 hilos quedan a 2,2 veces de la GPU.
+
+### Siguiente
+
+- Guardar lo que espera cada petición del servidor, para ver cómo se reparte.

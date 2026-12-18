@@ -535,6 +535,46 @@ def table_training():
     return table(["", "Aprender 768 merges", "Mejora", "Codificar el corpus"], rows)
 
 
+def table_tokenizers():
+    """El tokenizador propio y la biblioteca tokenizers, al aprender y al codificar."""
+    threads, gpu = load("bpe_threads"), load("gpu_bpe")
+    library, single = load("hf_tokenizers"), load("bpe_train")
+    corpus = 22104748
+
+    def learned(variant, count):
+        return [
+            duration(median(library, variant, merges=merges, threads=count))
+            for merges in (256, 512, 768)
+        ]
+
+    def speed(us):
+        return f"{number(corpus / us)} MB/s"
+
+    def encoded(variant, count):
+        return speed(median(library, variant, bytes=corpus, threads=count))
+
+    merges = (256, 512, 768)
+    ours = [duration(median(single, "cpu_seq", merges=count)) for count in merges]
+    many = [duration(median(threads, "train_cpu_mt", merges=n, threads=16)) for n in merges]
+    on_gpu = [duration(median(gpu, "train_gpu_update", merges=count)) for count in merges]
+    one = median(threads, "encode_cpu_seq", merges=768, threads=1)
+    all_threads = median(threads, "encode_cpu_mt", merges=768, threads=16)
+    rows = [
+        ["Este proyecto, un hilo", *ours, speed(one)],
+        ["Este proyecto, 16 hilos", *many, speed(all_threads)],
+        ["Este proyecto, GPU", *on_gpu, speed(median(gpu, "encode_gpu", bytes=corpus))],
+        ["`tokenizers`, un hilo", *learned("train_own_merges", 1)]
+        + [encoded("encode_own_merges", 1)],
+        ["`tokenizers`, 16 hilos", *learned("train_own_merges", 16)]
+        + [encoded("encode_own_merges", 16)],
+        ["`tokenizers` con nuestros merges, un hilo", "—", "—", "—"]
+        + [encoded("encode_same_merges", 1)],
+        ["`tokenizers` con nuestros merges, 16 hilos", "—", "—", "—"]
+        + [encoded("encode_same_merges", 16)],
+    ]
+    return table(["", "256 merges", "512 merges", "768 merges", "Codificar el corpus"], rows)
+
+
 def table_sampling():
     data = load("gpu_sampling")
     rows = []
@@ -568,6 +608,7 @@ TABLES = {
     "lote_continuo": table_continuous,
     "contadores": table_counters,
     "bpe": table_training,
+    "tokenizers": table_tokenizers,
     "sampling": table_sampling,
 }
 

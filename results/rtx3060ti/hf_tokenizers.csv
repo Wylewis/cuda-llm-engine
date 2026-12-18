@@ -1,0 +1,11 @@
+benchmark,variant,params,runs,iterations,min_us,q1_us,median_us,q3_us,max_us,backend,device,cuda,driver,cpu,threads,compiler,build
+hf_tokenizers,train_own_merges,merges=256 threads=1,10,1,4592578.1550,4631298.6665,4711392.0040,4749941.8490,4764464.5090,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,train_own_merges,merges=512 threads=1,10,1,4469798.7030,4479159.7415,4493752.3075,4527977.3198,4594581.9240,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,train_own_merges,merges=768 threads=1,10,1,4421753.9940,4446321.8350,4456824.3310,4527011.1045,4668048.7440,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,encode_own_merges,bytes=22104748 threads=1,10,1,8216609.8870,8315474.3690,8372627.4885,8419287.1878,9482441.9220,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,encode_same_merges,bytes=22104748 threads=1,10,1,3701470.9720,3724173.4617,3729157.0840,3770530.3363,4565516.9780,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,train_own_merges,merges=256 threads=16,10,1,771988.1710,791711.8748,828425.2630,841881.2307,913099.3220,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,train_own_merges,merges=512 threads=16,10,1,958446.9650,967759.1000,976121.8345,1042159.4708,1087564.5820,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,train_own_merges,merges=768 threads=16,10,1,1121182.5350,1130504.2810,1142362.9370,1156605.7733,1237856.9130,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,encode_own_merges,bytes=22104748 threads=16,10,1,855425.2610,881538.6253,897662.4700,914695.2595,958003.0130,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
+hf_tokenizers,encode_same_merges,bytes=22104748 threads=16,10,1,446934.8610,460865.4512,485591.0040,501126.8353,546705.8220,CPU,-,-,-,AMD Ryzen 7 3700X 8-Core Processor,16,tokenizers 0.23.3,Release
