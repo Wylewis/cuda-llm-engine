@@ -6,5 +6,6 @@
 
 *.pdf binary
 *.png binary
+*.mp4 binary
 *.jpg binary
 *.bin binary
