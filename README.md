@@ -259,10 +259,12 @@ falla, el error le llega solo a quien la mandó.
 ```
 
 La demo son tres escenas de ese programa, con una pausa entre una y otra: 16 clientes con la GPU, los mismos con un solo lugar en el
-lote, y con el motor de CPU. Está grabada en [`docs/demo.mp4`](docs/demo.mp4), de un minuto y medio, y el guion para presentarla en vivo
-está en [`docs/demo.md`](docs/demo.md).
+lote, y con el motor de CPU. Está grabada en la RTX 3060 Ti y dura un minuto y medio:
 
-[![La demo del servidor: la escena 1, con sus métricas en vivo](docs/demo.png)](docs/demo.mp4)
+![La demo del servidor, grabada en la RTX 3060 Ti](docs/demo.gif)
+
+El mismo video, para descargar, es [`docs/demo.mp4`](docs/demo.mp4). Cómo se grabó y el guion para presentarla en vivo están en
+[`docs/demo.md`](docs/demo.md).
 
 ```
 demo.cmd              en Windows, dentro del contenedor

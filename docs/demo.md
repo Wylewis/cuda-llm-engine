@@ -5,9 +5,10 @@ mismos con un solo lugar en el lote, y con el motor de CPU.
 
 ## La demo grabada
 
-[![La demo del servidor: la escena 1, con sus métricas en vivo](demo.png)](demo.mp4)
+![La demo del servidor, grabada en la RTX 3060 Ti](demo.gif)
 
-[`demo.mp4`](demo.mp4) dura un minuto y medio. Es `tools/demo.sh` en la RTX 3060 Ti:
+Dura un minuto y medio. [`demo.mp4`](demo.mp4) es el mismo video con 15 cuadros por segundo en lugar de 5; GitHub no lo reproduce en la
+página, se descarga con «View raw». Es `tools/demo.sh` en la RTX 3060 Ti:
 
 - **Lo que se ve en la terminal es lo que escribió el programa, con sus tiempos.** Una pseudo terminal guardó cada línea con el instante en
   que salió, y el video se armó con eso, sin acelerar ni cortar nada.
