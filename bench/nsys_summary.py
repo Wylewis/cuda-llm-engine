@@ -24,6 +24,7 @@ import csv
 import re
 import sqlite3
 import statistics
+import sys
 from collections import Counter, defaultdict, namedtuple
 
 WINDOW = re.compile(r"^(engine|eager|compiled) clients=(\d+)$")
@@ -48,13 +49,19 @@ def rows_of(database, table, columns):
 
 def read_capture(path):
     """Los rangos y los trabajos de la tarjeta, cada uno en orden. Tiempos en ns."""
-    database = sqlite3.connect(path)
+    try:
+        # Solo lectura: sin esto, abrir un archivo que no esta crearia uno vacio.
+        database = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        ranges = rows_of(database, "NVTX_EVENTS", ("text", "textId", "start", "end", "globalTid"))
+    except sqlite3.Error as error:
+        sys.exit(f"{path} no es una captura de nsys: {error}")
+    if not ranges:
+        # Pasa si nsys no pudo escribir la captura: sin rangos no hay nada que resumir.
+        sys.exit(f"{path} no tiene rangos de NVTX")
     strings = dict(rows_of(database, "StringIds", ("id", "value")))
     ranges = [
         Range(text if text is not None else strings.get(text_id), start, end, thread)
-        for text, text_id, start, end, thread in rows_of(
-            database, "NVTX_EVENTS", ("text", "textId", "start", "end", "globalTid")
-        )
+        for text, text_id, start, end, thread in ranges
         if end is not None
     ]
     calls = {

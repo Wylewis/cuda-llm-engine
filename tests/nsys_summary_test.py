@@ -146,6 +146,14 @@ class NsysSummaryTest(unittest.TestCase):
         self.assertEqual(rows[f"{PARAMS} nsys=off"], "90")
         self.assertEqual(rows[f"{PARAMS} nsys=on"], "100")
 
+    def test_refuses_a_capture_that_nsys_did_not_write(self):
+        self.capture.database.close()
+        for wrong in ("no-esta.sqlite", self.capture.path):
+            with self.subTest(captura=wrong):
+                with self.assertRaises(SystemExit):
+                    nsys_summary.read_capture(str(Path(self.folder) / wrong))
+        self.assertFalse((Path(self.folder) / "no-esta.sqlite").exists())
+
     def test_events_start_at_zero(self):
         self.one_request()
         events = [dict(zip(nsys_summary.EVENT_FIELDS, row)) for row in self.summarize().events]

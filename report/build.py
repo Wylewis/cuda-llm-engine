@@ -4,15 +4,20 @@ los CSV de results/ y la bitacora completa.
     pip install typst
     python3 report/build.py
     python3 report/build.py --tabla pytorch    escribe una sola tabla
+    python3 report/build.py --maquina colab_t4 --tabla pytorch
+                                               la misma, con los datos de results/colab_t4
 
-Necesita pandoc en el PATH. En los capitulos, una linea {{tabla NOMBRE}} se
+Necesita pandoc 3.1.2 o mas nuevo, que es el que sabe escribir Typst: el del PATH o,
+si es mas viejo, el de pip install pypandoc-binary. En los capitulos, una linea {{tabla NOMBRE}} se
 reemplaza por la tabla de ese nombre, que arma una funcion de aqui: ningun
 numero de una tabla se copia a mano.
 """
 
+import argparse
 import csv
 import math
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -23,10 +28,30 @@ MACHINE = "rtx3060ti"
 REPOSITORY = "https://github.com/Wylewis/cuda-llm-engine/blob/main/"
 
 
-def load(name):
+def data_file(name, *others):
+    """El CSV de ese nombre en la carpeta de la maquina, o el primero de `others` que este.
+
+    Algunos CSV son la misma medicion repetida en otra ocasion; quien mide todo de una
+    vez tiene uno solo.
+    """
+    folder = ROOT / "results" / MACHINE
+    paths = [folder / f"{each}.csv" for each in (name, *others)]
+    return next((path for path in paths if path.exists()), paths[0])
+
+
+def thread_counts(rows, variant):
+    """Con cuantos hilos se midio esa variante, de menor a mayor."""
+    counts = set()
+    for found, params in rows:
+        if found == variant:
+            counts.update(int(value) for key, value in params if key == "threads")
+    return sorted(counts)
+
+
+def load(name, *others):
     """{(variante, {parametros}): mediana en microsegundos} de un CSV."""
     rows = {}
-    path = ROOT / "results" / MACHINE / f"{name}.csv"
+    path = data_file(name, *others)
     with open(path, encoding="utf-8", newline="") as file:
         for row in csv.DictReader(file):
             params = frozenset(
@@ -127,7 +152,10 @@ def table_summary():
     add(
         "Aprender 768 merges",
         median(train, "train_cpu_seq", merges=768, threads=1),
-        min(median(train, "train_cpu_mt", merges=768, threads=n) for n in (1, 2, 4, 8, 16)),
+        min(
+            median(train, "train_cpu_mt", merges=768, threads=n)
+            for n in thread_counts(train, "train_cpu_mt")
+        ),
         median(gpu_train, "train_gpu_recount", merges=768),
         median(gpu_train, "train_gpu_update", merges=768),
     )
@@ -285,7 +313,7 @@ def table_server():
 
 
 def table_large():
-    cpu, gpu = load("scale_first"), load("scale")
+    cpu, gpu = load("scale_first", "scale"), load("scale")
     model = {"d_model": 1024, "layers": 12, "window": 0}
     rows = []
     cases = [("prefill", "tokens", n, f"Primer token, prompt de {whole(n)}") for n in (32, 512, 2048)]
@@ -339,7 +367,7 @@ CASE_NAMES = {
 
 def load_torch(name):
     """{(escenario, caso, modo): mediana} de un CSV de bench_torch.py."""
-    with open(ROOT / "results" / MACHINE / f"{name}.csv", encoding="utf-8", newline="") as file:
+    with open(data_file(name), encoding="utf-8", newline="") as file:
         return {
             (row["scenario"], row["case"], row["mode"]): float(row["median"])
             for row in csv.DictReader(file)
@@ -428,7 +456,7 @@ def table_main():
 
 
 def table_torch_kernels():
-    ours, torch = load("gpu_linear_cool"), load("torch_kernels")
+    ours, torch = load("gpu_linear_cool", "gpu_linear"), load("torch_kernels")
     rows = []
     names = {"fc1": "256 a 1\u00a0024", "fc2": "1\u00a0024 a 256", "big": "1\u00a0024 a 4\u00a0096"}
     for shape, count in (("fc1", 1), ("fc1", 256), ("fc2", 1), ("fc2", 256), ("big", 1), ("big", 2048)):
@@ -539,7 +567,8 @@ def table_continuous():
 def table_counters():
     data = load("server_overhead")
     rows = []
-    for threads in (1, 4, 16):
+    counts = thread_counts(data, "count_atomic")
+    for threads in sorted({counts[0], counts[len(counts) // 2], counts[-1]}):
         cells = [threads]
         for variant in ("count_atomic", "count_mutex", "count_per_thread"):
             cells.append(f"{number(1e3 * median(data, variant, threads=threads) / threads, 2)} ns")
@@ -553,7 +582,9 @@ def table_training():
     encode = median(threads, "encode_cpu_seq", merges=768, threads=1)
     corpus = 22104748
     rows = [["CPU, un hilo", duration(alone), "1", f"{number(corpus / encode)} MB/s"]]
-    for count in (2, 4, 8, 16):
+    for count in thread_counts(threads, "train_cpu_mt"):
+        if count == 1:
+            continue
         us = median(threads, "train_cpu_mt", merges=768, threads=count)
         encoded = median(threads, "encode_cpu_mt", merges=768, threads=count)
         rows.append(
@@ -587,23 +618,26 @@ def table_tokenizers():
         return speed(median(library, variant, bytes=corpus, threads=count))
 
     merges = (256, 512, 768)
+    # Todos los hilos de la maquina: 16 en la del reporte.
+    most = thread_counts(threads, "train_cpu_mt")[-1]
+    theirs = thread_counts(library, "train_own_merges")[-1]
     ours = [duration(median(single, "cpu_seq", merges=count)) for count in merges]
-    many = [duration(median(threads, "train_cpu_mt", merges=n, threads=16)) for n in merges]
+    many = [duration(median(threads, "train_cpu_mt", merges=n, threads=most)) for n in merges]
     on_gpu = [duration(median(gpu, "train_gpu_update", merges=count)) for count in merges]
     one = median(threads, "encode_cpu_seq", merges=768, threads=1)
-    all_threads = median(threads, "encode_cpu_mt", merges=768, threads=16)
+    all_threads = median(threads, "encode_cpu_mt", merges=768, threads=most)
     rows = [
         ["Este proyecto, un hilo", *ours, speed(one)],
-        ["Este proyecto, 16 hilos", *many, speed(all_threads)],
+        [f"Este proyecto, {most} hilos", *many, speed(all_threads)],
         ["Este proyecto, GPU", *on_gpu, speed(median(gpu, "encode_gpu", bytes=corpus))],
         ["`tokenizers`, un hilo", *learned("train_own_merges", 1)]
         + [encoded("encode_own_merges", 1)],
-        ["`tokenizers`, 16 hilos", *learned("train_own_merges", 16)]
-        + [encoded("encode_own_merges", 16)],
+        [f"`tokenizers`, {theirs} hilos", *learned("train_own_merges", theirs)]
+        + [encoded("encode_own_merges", theirs)],
         ["`tokenizers` con nuestros merges, un hilo", "—", "—", "—"]
         + [encoded("encode_same_merges", 1)],
-        ["`tokenizers` con nuestros merges, 16 hilos", "—", "—", "—"]
-        + [encoded("encode_same_merges", 16)],
+        [f"`tokenizers` con nuestros merges, {theirs} hilos", "—", "—", "—"]
+        + [encoded("encode_same_merges", theirs)],
     ]
     return table(["", "256 merges", "512 merges", "768 merges", "Codificar el corpus"], rows)
 
@@ -659,14 +693,36 @@ def log_chapter():
     return "# Registro completo de experimentos\n" + text.split("\n", 1)[1]
 
 
+def pandoc():
+    """Un pandoc que sepa escribir Typst. El de apt en Ubuntu 22.04 todavia no sabe."""
+    found = [shutil.which("pandoc")]
+    try:
+        import pypandoc
+
+        found.append(pypandoc.get_pandoc_path())
+    except (ImportError, OSError):
+        pass
+    for path in filter(None, found):
+        formats = subprocess.run([path, "--list-output-formats"], capture_output=True, text=True)
+        if "typst" in formats.stdout.split():
+            return path
+    sys.exit("hace falta pandoc 3.1.2 o mas nuevo: pip install pypandoc-binary")
+
+
 def link_to_repository(text):
     """Los enlaces a archivos, no las figuras, apuntan al repositorio."""
     return re.sub(r"(?<!!)(\[[^\]]*\]\()\.\./", lambda m: m[1] + REPOSITORY, text)
 
 
 def main():
-    if sys.argv[1:2] == ["--tabla"]:
-        print(TABLES[sys.argv[2]]())
+    global MACHINE
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    parser.add_argument("--tabla", choices=TABLES, help="escribe solo esa tabla")
+    parser.add_argument("--maquina", default=MACHINE, help="la carpeta de results/ con los datos")
+    options = parser.parse_args()
+    MACHINE = options.maquina
+    if options.tabla:
+        print(TABLES[options.tabla]())
         return
     parts = []
     for chapter in sorted(REPORT.glob("[0-9][0-9]-*.md")):
@@ -682,7 +738,7 @@ def main():
     typst_file = REPORT / "report.typ"
     markdown.write_text(source, encoding="utf-8")
     subprocess.run(
-        ["pandoc", str(markdown), "--from", "markdown-citations-tex_math_dollars"]
+        [pandoc(), str(markdown), "--from", "markdown-citations-tex_math_dollars"]
         + ["--to", "typst", "--standalone", "--template", str(REPORT / "template.typ")]
         + ["--columns", "200", "--output", str(typst_file)],
         check=True,

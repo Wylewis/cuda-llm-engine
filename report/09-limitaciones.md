@@ -4,7 +4,8 @@
 
 | Qué | Por qué no está |
 |---|---|
-| Las mediciones en la T4 y el cuaderno de Colab | Se decidió hacer todo en una sola máquina, con una RTX 3060 Ti. PyTorch y el motor se comparan ahí, en iguales condiciones |
+| Las mediciones en la T4 | Se decidió hacer todo en una sola máquina, con una RTX 3060 Ti. PyTorch y el motor se comparan ahí, en iguales condiciones |
+| Correr el cuaderno en Colab | El cuaderno está y repite todo desde cero. Se probó entero dentro del contenedor del proyecto, en esta máquina, y no en Colab |
 | Nsight Compute | No puede perfilar una tarjeta a través de WSL 2. Los conteos se hacen a mano, como permite el enunciado |
 
 ## Límites de lo medido

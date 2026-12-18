@@ -6,13 +6,15 @@
 cmake -S . -B build && cmake --build build                          emulación, sin GPU
 cmake -S . -B build-cuda -DUSE_CUDA=ON && cmake --build build-cuda  con nvcc
 ./run_all_tests.sh                                                  las pruebas
+./bench/run_all.sh <maquina>                                        todas las mediciones, en results/<maquina>/
 python3 tools/prepare_corpus.py                                     descarga el corpus
 ./bench/figures.sh                                                  las figuras, desde los CSV
 python3 report/build.py                                             este reporte
 ./build-cuda/serve --clients 4 --requests 3 models/tinystories      la demo del servidor
 ```
 
-El comando de cada medición está en el `README.md`, en la sección Benchmarks, y en su entrada del registro.
+El comando de cada medición está en el `README.md`, en la sección Benchmarks, y en su entrada del registro. El cuaderno
+`notebooks/colab.ipynb` hace todos esos pasos desde un repositorio recién clonado.
 
 ## El entorno
 

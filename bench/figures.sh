@@ -338,10 +338,13 @@ for csv in results/*/scale.csv; do
   [ -e "$csv" ] || continue
   dir=$(dirname "$csv")
   shape="d_model=1024 layers=12 window=0"
-  # La CPU se midio en la primera tanda y la GPU se repitio dejandola enfriar.
+  # La CPU se midio en la primera tanda y la GPU se repitio dejandola enfriar. Una
+  # maquina que se midio una sola vez tiene todo en el mismo archivo.
+  first="$dir/scale_first.csv"
+  [ -e "$first" ] || first=$csv
   both=$(mktemp)
   head -n 1 "$csv" > "$both"
-  grep '_cpu_' "$dir/scale_first.csv" >> "$both"
+  grep '_cpu_' "$first" >> "$both"
   grep '_gpu_' "$csv" >> "$both"
   threads=$(grep ',prefill_cpu_mt,' "$both" | sed 's/.*threads=\([0-9]*\).*/\1/' | sort -n | tail -n 1)
   series="prefill_cpu_seq $shape,prefill_cpu_mt $shape threads=$threads"
@@ -358,7 +361,8 @@ done
 
 for csv in results/*/scoreboard.csv; do
   [ -e "$csv" ] || continue
-  python3 bench/plot_scoreboard.py --out "$(dirname "$csv")/scoreboard.png"
+  dir=$(dirname "$csv")
+  python3 bench/plot_scoreboard.py --maquina "$(basename "$dir")" --out "$dir/scoreboard.png"
 done
 
 for csv in results/*/timeline.csv; do

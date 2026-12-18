@@ -10,8 +10,8 @@ el código de referencia en PyTorch están en el
 ## Estado
 
 Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte. El motor
-da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Faltan el cuaderno de Colab
-y la grabación de la demo. Cada parte del proyecto entró por su propio pull request.
+da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Falta la demo, con su guion y
+su grabación. Cada parte del proyecto entró por su propio pull request.
 
 ## Qué construye
 
@@ -520,9 +520,31 @@ más rápida en la GPU, lo mismo que se ahorra en productos.
 Qué se midió, qué se esperaba y qué se concluyó está en la
 [bitácora de experimentos](docs/bitacora.md); los datos crudos y las figuras, en `results/`.
 
+## Repetir todo
+
+[`notebooks/colab.ipynb`](notebooks/colab.ipynb) hace todo desde cero: clona el repositorio, lo compila, corre las pruebas, repite las
+mediciones y arma con ellas las tablas del reporte. Se abre en Colab, con una GPU T4, desde
+<https://colab.research.google.com/github/Wylewis/cuda-llm-engine/blob/main/notebooks/colab.ipynb>.
+
+Los mismos pasos, a mano:
+
+```
+./run_all_tests.sh                                                         compila y prueba, sin GPU y con nvcc
+python3 tools/prepare_corpus.py                                            descarga el corpus
+./build/bpe encode models/tinystories/merges.txt data/corpus.txt data/tokens.bin
+python3 tools/weights_to_torch.py models/tinystories export/tinystories/model.pt
+./tools/export_scale_models.sh 1024x12                                     el modelo grande, con pesos al azar
+./bench/run_all.sh <maquina>                                               todas las mediciones, en results/<maquina>/
+python3 report/build.py --maquina <maquina> --tabla principal              una tabla, con esos datos
+```
+
+`run_all.sh` no repite una medición cuyo CSV ya está, así que se puede cortar y seguir. Con `RUNS=3` hace una pasada de prueba. Las
+tablas y las figuras del reporte son las de `results/rtx3060ti/`; las de otra máquina quedan en su carpeta.
+
 ## Reporte
 
-El reporte se arma con un comando, que necesita `pandoc` y `pip install typst`:
+El reporte se arma con un comando, que necesita `pip install typst` y pandoc 3.1.2 o más nuevo. Si el del sistema es más viejo,
+alcanza con `pip install pypandoc-binary`:
 
 ```
 python3 report/build.py        deja el PDF en report/report.pdf

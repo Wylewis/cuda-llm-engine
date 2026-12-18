@@ -1,6 +1,7 @@
 """La tabla de escenarios contra PyTorch como figura: quien gana y por cuanto.
 
     python3 bench/plot_scoreboard.py --out results/rtx3060ti/scoreboard.png
+    python3 bench/plot_scoreboard.py --maquina colab_t4 --out results/colab_t4/scoreboard.png
 
 Cada barra es el tiempo de PyTorch, tal cual o compilado, el mas rapido de los
 dos, dividido por el del motor. Los datos y los casos son los de
@@ -111,7 +112,9 @@ def draw(rows, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--out", required=True)
+    parser.add_argument("--maquina", default=build.MACHINE, help="la carpeta de results/")
     options = parser.parse_args()
+    build.MACHINE = options.maquina
     rows = ratios()
     draw(rows, options.out)
     print(f"{options.out}: {len(rows)} casos")
