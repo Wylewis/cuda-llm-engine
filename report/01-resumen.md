@@ -10,6 +10,10 @@ más simple en un hilo; «mejor CPU», la más rápida de las que se escribieron
 
 {{tabla resumen}}
 
+La CPU, la GPU y PyTorch en los mismos casos. «CPU, con hilos» es el más rápido entre 8 y 16:
+
+{{tabla principal}}
+
 El servidor, con clientes que mandan una petición tras otra:
 
 {{tabla servidor}}

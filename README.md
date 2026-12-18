@@ -306,6 +306,7 @@ y la ventaja es de 2,2 veces. El porqué de cada renglón está en las entradas 
 ```
 ./tools/export_scale_models.sh
 ./build-cuda/scoreboard_bench --csv results/<maquina>/scoreboard.csv
+./build-cuda/scoreboard_bench --side cpu --runs 10 --warmup 1 --csv results/<maquina>/scoreboard_cpu.csv
 ./bench/torch_scoreboard.sh <entrenado>.pt export/scale_1024x12/model.pt data/corpus.txt results/<maquina>/torch_scoreboard.csv
 python3 bench/torch_kernels.py --csv results/<maquina>/torch_kernels.csv
 python3 bench/hf_tokenizers_bench.py --csv results/<maquina>/hf_tokenizers.csv
@@ -374,7 +375,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 | `gpu_decode_bench` | Cuánto cuesta generar un token en la GPU según el contexto, con y sin KV cache y con ventana |
 | `gpu_batch_bench` | Cuántos tokens por segundo salen cuando varias secuencias avanzan en el mismo paso, y cuánta memoria ocupan |
 | `scale_bench` | Cuánto tardan los modelos grandes, según el largo, la ventana, el tamaño y cuántas secuencias van juntas |
-| `scoreboard_bench` | Cuánto tarda el motor en los siete escenarios que se comparan con PyTorch |
+| `scoreboard_bench` | Cuánto tarda el motor en los siete escenarios que se comparan con PyTorch; con `--side cpu`, el motor de CPU en los mismos casos |
 | `server_overhead_bench` | Cuánto agregan la cola, los futures y las métricas del servidor, con atómicos y con un mutex |
 | `server_bench` | Cuántos tokens por segundo entrega el servidor y cuánto espera cada cliente, según cuántos clientes y lugares hay |
 | `timeline_bench` | Qué parte del tiempo la tarjeta calcula, copia o espera, con una petición y con 16; se corre con `bench/timeline.sh` |

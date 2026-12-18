@@ -3,6 +3,10 @@
 // misma eleccion del token y los mismos pesos.
 //
 //   scoreboard_bench --scale export/scale_1024x12 --corpus data/corpus.txt
+//
+// Con --side cpu mide en cambio el motor de CPU en los escenarios del modelo
+// entero, S1, S2, S3 y S7, con un hilo y con varios: son las otras columnas de
+// la tabla principal del reporte.
 
 #include <algorithm>
 #include <chrono>
@@ -84,6 +88,70 @@ class Scoreboard {
           }
           gpu.decode_batch(entries);
         }));
+  }
+
+  // S1 y S2 en la CPU, que hace las secuencias de un paso una tras otra.
+  void decode_on_cpu(const char* scenario, const Weights& weights, int batch, int context) {
+    const Config& config = weights.config();
+    const std::vector<Token> tokens = bench::sample_tokens(context, config.vocab_size, 7);
+    const std::string params = std::string("scenario=") + scenario +
+                               " batch=" + std::to_string(batch) +
+                               " context=" + std::to_string(context);
+    // Las secuencias se arman una vez, con todos los hilos, y sirven a todos:
+    // el motor da lo mismo con cualquier cantidad.
+    const engine::CpuEngine filler(weights, engine::LinearKernel::Fast, threads());
+    std::vector<engine::Cache> caches(static_cast<std::size_t>(batch), filler.new_cache());
+    for (engine::Cache& cache : caches) {
+      filler.prefill(tokens.data(), context - 1, cache);
+    }
+    for (const int count : thread_counts()) {
+      const engine::CpuEngine cpu(weights, engine::LinearKernel::Fast, count);
+      add(count, params, bench::measure_cpu(options_, [&] {
+            for (engine::Cache& cache : caches) {
+              cache.pos = context - 1;
+              const std::vector<float> logits = cpu.decode_step(tokens.back(), cache);
+              engine::sample(logits.data(), config.vocab_size, TOP_P, 0.5f);
+            }
+          }));
+    }
+  }
+
+  // S3 en la CPU. El KV cache se reserva una vez, como hace bench_torch.py: con
+  // 2 048 posiciones son 201 MB, y pedirlos de nuevo en cada corrida costaba mas
+  // de un segundo que no es del modelo.
+  void prefill_on_cpu(const Weights& weights, const std::vector<int>& lengths) {
+    const Config& config = weights.config();
+    const std::vector<Token> tokens = bench::sample_tokens(lengths.back(), config.vocab_size, 7);
+    for (const int count : thread_counts()) {
+      const engine::CpuEngine cpu(weights, engine::LinearKernel::Fast, count);
+      engine::Cache cache = cpu.new_cache();
+      for (const int length : lengths) {
+        add(count,
+            "scenario=S3 tokens=" + std::to_string(length),
+            bench::measure_cpu(options_, [&] {
+              bench::reset(cache);
+              cpu.prefill(tokens.data(), length, cache);
+            }));
+      }
+    }
+  }
+
+  // S7 con el motor de CPU detras del servidor.
+  void serving_on_cpu(const Weights& weights,
+                      const bpe::Tokenizer& tokenizer,
+                      const std::string& corpus,
+                      int clients,
+                      int prompt,
+                      int generated) {
+    for (const int count : thread_counts()) {
+      serving(server::cpu_backend(weights, count),
+              count,
+              tokenizer,
+              corpus,
+              clients,
+              prompt,
+              generated);
+    }
   }
 
   // S3: el tiempo hasta el primer token.
@@ -214,32 +282,7 @@ class Scoreboard {
                int clients,
                int prompt,
                int generated) {
-    server::Server server(server::gpu_backend(weights), tokenizer, clients);
-    const std::vector<server::Request> requests =
-        make_requests(server, tokenizer, corpus, clients, prompt, generated);
-    const bench::Stats stats = bench::measure_gpu(options_, [&] {
-      std::vector<std::thread> threads;
-      for (const server::Request& request : requests) {
-        threads.emplace_back([&server, &request] {
-          server.submit(request).wait();
-        });
-      }
-      for (std::thread& thread : threads) {
-        thread.join();
-      }
-    });
-    bench::Stats per_token = stats;
-    for (double* const us : {&per_token.min_us,
-                             &per_token.q1_us,
-                             &per_token.median_us,
-                             &per_token.q3_us,
-                             &per_token.max_us}) {
-      *us /= clients * generated;
-    }
-    add("scenario=S7 clients=" + std::to_string(clients) + " prompt=" + std::to_string(prompt) +
-            " generated=" + std::to_string(generated),
-        per_token);
-    std::printf("S7: %.0f tokens por segundo\n", 1e6 / per_token.median_us);
+    serving(server::gpu_backend(weights), 0, tokenizer, corpus, clients, prompt, generated);
   }
 
   void print_accuracy() const {
@@ -253,8 +296,72 @@ class Scoreboard {
     return static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
   }
 
+  // Con cuantos hilos se mide la CPU: uno, y 8 y 16 si la maquina los tiene.
+  std::vector<int> thread_counts() const {
+    std::vector<int> counts = {1};
+    for (const int count : {8, 16}) {
+      if (!options_.quick && count <= threads()) {
+        counts.push_back(count);
+      }
+    }
+    if (options_.quick && threads() > 1) {
+      counts.push_back(2);
+    }
+    return counts;
+  }
+
+  // El servidor con ese motor detras; `cpu_threads` es 0 si es el de GPU.
+  void serving(const server::BackendFactory& backend,
+               int cpu_threads,
+               const bpe::Tokenizer& tokenizer,
+               const std::string& corpus,
+               int clients,
+               int prompt,
+               int generated) {
+    server::Server server(backend, tokenizer, clients);
+    const std::vector<server::Request> requests =
+        make_requests(server, tokenizer, corpus, clients, prompt, generated);
+    const auto serve_all = [&] {
+      std::vector<std::thread> threads;
+      for (const server::Request& request : requests) {
+        threads.emplace_back([&server, &request] {
+          server.submit(request).wait();
+        });
+      }
+      for (std::thread& thread : threads) {
+        thread.join();
+      }
+    };
+    const bench::Stats stats = cpu_threads == 0 ? bench::measure_gpu(options_, serve_all)
+                                                : bench::measure_cpu(options_, serve_all);
+    bench::Stats per_token = stats;
+    for (double* const us : {&per_token.min_us,
+                             &per_token.q1_us,
+                             &per_token.median_us,
+                             &per_token.q3_us,
+                             &per_token.max_us}) {
+      *us /= clients * generated;
+    }
+    add(cpu_threads,
+        "scenario=S7 clients=" + std::to_string(clients) + " prompt=" + std::to_string(prompt) +
+            " generated=" + std::to_string(generated),
+        per_token);
+    std::printf("S7: %.0f tokens por segundo\n", 1e6 / per_token.median_us);
+  }
+
   void add(const std::string& params, const bench::Stats& stats) {
-    report_.add("engine", params, stats);
+    add(0, params, stats);
+  }
+
+  // La variante dice que motor es: el de GPU, la CPU en un hilo o con varios.
+  void add(int cpu_threads, const std::string& params, const bench::Stats& stats) {
+    if (cpu_threads == 0) {
+      report_.add("engine", params, stats);
+    } else if (cpu_threads == 1) {
+      report_.add("cpu_seq", params, stats);
+    } else {
+      report_.add("cpu_mt", params + " threads=" + std::to_string(cpu_threads), stats);
+    }
   }
 
   // El comienzo de un cuento distinto para cada cliente, cortado en `prompt`
@@ -317,12 +424,18 @@ int main(int argc, char** argv) {
   std::string trained_path = "models/tinystories";
   std::string scale_path = "export/scale_1024x12";
   std::string corpus_path = "data/corpus.txt";
+  std::string side = "gpu";
   const bench::Options options = bench::parse_options(
       argc,
       argv,
       {{"--trained", "CARPETA", "el modelo entrenado (models/tinystories)", &trained_path},
        {"--scale", "CARPETA", "el modelo grande (export/scale_1024x12)", &scale_path},
-       {"--corpus", "ARCHIVO", "el corpus (data/corpus.txt)", &corpus_path}});
+       {"--corpus", "ARCHIVO", "el corpus (data/corpus.txt)", &corpus_path},
+       {"--side", "gpu|cpu", "que motor se mide (gpu)", &side}});
+  if (side != "gpu" && side != "cpu") {
+    std::fprintf(stderr, "--side es gpu o cpu\n");
+    return 2;
+  }
   const std::string corpus = bench::load_corpus(options, corpus_path);
   bench::Report report("scoreboard",
                        "cuanto tarda el motor en los escenarios que se comparan con PyTorch",
@@ -338,6 +451,19 @@ int main(int argc, char** argv) {
     board.sampling(64, {2});
     board.tokenizer(corpus.substr(0, 1000), 2);
     board.serving(weights, bpe::Tokenizer({}), corpus, 2, 4, 2);
+    board.decode_on_cpu("S1", weights, 2, 8);
+    board.prefill_on_cpu(weights, {4, 8});
+    board.serving_on_cpu(weights, bpe::Tokenizer({}), corpus, 2, 4, 2);
+  } else if (side == "cpu") {
+    const Weights trained = Weights::load(trained_path + "/weights.bin");
+    const bpe::Tokenizer tokenizer(bpe::load_merges(trained_path + "/merges.txt"));
+    board.decode_on_cpu("S1", trained, 1, 32);
+    board.decode_on_cpu("S1", trained, 1, 256);
+    board.serving_on_cpu(trained, tokenizer, corpus, 16, 64, 64);
+    const Weights scale = Weights::load(scale_path + "/weights.bin");
+    board.decode_on_cpu("S2", scale, 1, 2048);
+    board.decode_on_cpu("S2", scale, 16, 2048);
+    board.prefill_on_cpu(scale, {512, 2048});
   } else {
     const Weights trained = Weights::load(trained_path + "/weights.bin");
     const bpe::Tokenizer tokenizer(bpe::load_merges(trained_path + "/merges.txt"));

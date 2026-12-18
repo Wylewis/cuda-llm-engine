@@ -10,8 +10,8 @@ namespace {
 
 class CpuBackend : public Backend {
  public:
-  CpuBackend(const engine::Weights& weights, int slots)
-      : engine_(weights, engine::LinearKernel::Fast) {
+  CpuBackend(const engine::Weights& weights, int slots, int threads)
+      : engine_(weights, engine::LinearKernel::Fast, threads) {
     for (int slot = 0; slot < slots; ++slot) {
       caches_.push_back(engine_.new_cache());
     }
@@ -51,9 +51,9 @@ class CpuBackend : public Backend {
 
 }
 
-BackendFactory cpu_backend(const engine::Weights& weights) {
-  return [&weights](int slots) {
-    return std::make_unique<CpuBackend>(weights, slots);
+BackendFactory cpu_backend(const engine::Weights& weights, int threads) {
+  return [&weights, threads](int slots) {
+    return std::make_unique<CpuBackend>(weights, slots, threads);
   };
 }
 

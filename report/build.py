@@ -394,6 +394,39 @@ def table_torch():
     return table([*header, "PyTorch / motor", "El mejor de los dos / motor"], rows, left=3)
 
 
+def table_main():
+    """La tabla principal: la CPU, la GPU y PyTorch en los mismos casos."""
+    cpu, engine = load("scoreboard_cpu"), load("scoreboard")
+    torch_gpu, torch_cpu = load_torch("torch_scoreboard"), load_torch("torch_cpu")
+    rows = []
+    for scenario, name, case, params in SCENARIOS:
+        if scenario not in ("S1", "S2", "S3", "S7"):
+            continue
+        pairs = dict(part.split("=") for part in params.split())
+        wanted = {("scenario", scenario), *pairs.items()}
+        with_threads = [
+            us for (variant, found), us in cpu.items() if variant == "cpu_mt" and wanted <= found
+        ]
+        times_us = [
+            median(cpu, "cpu_seq", scenario=scenario, **pairs),
+            min(with_threads),
+            median(engine, "engine", scenario=scenario, **pairs),
+        ]
+        show = duration
+        if scenario == "S7":
+            # Los nuestros son microsegundos por token y los de PyTorch, tokens por segundo.
+            times_us += [1e6 / torch[scenario, case, "eager"] for torch in (torch_cpu, torch_gpu)]
+            show = lambda us: whole(1e6 / us) + " tokens/s"  # noqa: E731
+        else:
+            times_us += [1e3 * torch[scenario, case, "eager"] for torch in (torch_cpu, torch_gpu)]
+        size = "prompt 64, 64 nuevos" if scenario == "S7" else ", ".join(
+            f"{CASE_NAMES[key]} {whole(int(value))}" for key, value in pairs.items()
+        )
+        rows.append([name, size, *(show(us) for us in times_us)])
+    header = ["", "Tamaño", "CPU, un hilo", "CPU, con hilos", "GPU", "PyTorch en CPU"]
+    return table([*header, "PyTorch en GPU"], rows, left=2)
+
+
 def table_torch_kernels():
     ours, torch = load("gpu_linear_cool"), load("torch_kernels")
     rows = []
@@ -593,6 +626,7 @@ def table_sampling():
 
 TABLES = {
     "resumen": table_summary,
+    "principal": table_main,
     "pytorch": table_torch,
     "pytorch_kernels": table_torch_kernels,
     "lineas_de_tiempo": table_timeline,
