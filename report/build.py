@@ -15,6 +15,7 @@ numero de una tabla se copia a mano.
 
 import argparse
 import csv
+import hashlib
 import math
 import re
 import shutil
@@ -714,6 +715,29 @@ def link_to_repository(text):
     return re.sub(r"(?<!!)(\[[^\]]*\]\()\.\./", lambda m: m[1] + REPOSITORY, text)
 
 
+def source():
+    """El reporte entero en Markdown: los capitulos con sus tablas, y la bitacora."""
+    parts = []
+    for chapter in sorted(REPORT.glob("[0-9][0-9]-*.md")):
+        parts.append(expand(chapter.read_text(encoding="utf-8")))
+        if chapter.name.startswith("09-"):
+            parts.append(log_chapter())
+    return link_to_repository("\n\n".join(parts))
+
+
+def fingerprint(text):
+    """Una huella de lo que entra al PDF: el texto, la plantilla y las figuras.
+
+    Va escrita dentro del PDF y report_test la busca ahi: el PDF versionado no puede
+    quedar atras de sus fuentes sin que una prueba lo diga.
+    """
+    digest = hashlib.sha256(text.encode("utf-8"))
+    digest.update((REPORT / "template.typ").read_text(encoding="utf-8").encode("utf-8"))
+    for figure in sorted(set(re.findall(r"!\[[^\]]*\]\((\.\./[^)]+)\)", text))):
+        digest.update((REPORT / figure).read_bytes())
+    return digest.hexdigest()[:16]
+
+
 def main():
     global MACHINE
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
@@ -724,31 +748,27 @@ def main():
     if options.tabla:
         print(TABLES[options.tabla]())
         return
-    parts = []
-    for chapter in sorted(REPORT.glob("[0-9][0-9]-*.md")):
-        parts.append(expand(chapter.read_text(encoding="utf-8")))
-        if chapter.name.startswith("09-"):
-            parts.append(log_chapter())
-    source = link_to_repository("\n\n".join(parts))
-    left = re.findall(r"\{\{.*?\}\}", source)
+    text = source()
+    left = re.findall(r"\{\{.*?\}\}", text)
     if left:
         sys.exit(f"quedan marcas sin reemplazar: {left}")
 
     markdown = REPORT / "report.md"
     typst_file = REPORT / "report.typ"
-    markdown.write_text(source, encoding="utf-8")
+    markdown.write_text(text, encoding="utf-8")
     subprocess.run(
         [pandoc(), str(markdown), "--from", "markdown-citations-tex_math_dollars"]
         + ["--to", "typst", "--standalone", "--template", str(REPORT / "template.typ")]
+        + ["--variable", f"fuentes={fingerprint(text)}"]
         + ["--columns", "200", "--output", str(typst_file)],
         check=True,
     )
-    text = typst_file.read_text(encoding="utf-8")
+    typst_text = typst_file.read_text(encoding="utf-8")
     # pandoc centra las celdas sin alineacion, y no protege un "+" al principio
     # de una celda, que en Typst empieza una lista.
-    text = text.replace("align(center)[#table(", "align(left)[#table(")
-    text = re.sub(r"\[([+-]) ", r"[\\\1 ", text)
-    typst_file.write_text(text, encoding="utf-8")
+    typst_text = typst_text.replace("align(center)[#table(", "align(left)[#table(")
+    typst_text = re.sub(r"\[([+-]) ", r"[\\\1 ", typst_text)
+    typst_file.write_text(typst_text, encoding="utf-8")
 
     import typst
 

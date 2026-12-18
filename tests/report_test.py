@@ -1,5 +1,6 @@
 """El reporte sin armar el PDF: que cada capitulo cite tablas, figuras y archivos
-que existen, y que las tablas se puedan calcular con los CSV versionados."""
+que existen, que las tablas se puedan calcular con los CSV versionados, y que el
+PDF versionado sea el de estas fuentes."""
 
 import importlib.util
 import re
@@ -57,6 +58,17 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(build.duration(999.6), "1,00 ms")
         self.assertEqual(build.duration(23.9e6), "23,9 s")
         self.assertEqual(build.times(10.66), "10,7 veces")
+
+    def test_versioned_pdf_comes_from_these_sources(self):
+        # El PDF no se arma en las pruebas: lleva escrita la huella de sus fuentes.
+        pdf = (ROOT / "report" / "report.pdf").read_bytes()
+        mark = f"fuentes {build.fingerprint(build.source())}".encode()
+        self.assertIn(mark, pdf, "hay que volver a armarlo: python3 report/build.py")
+
+    def test_fingerprint_follows_the_text(self):
+        text = build.source()
+        self.assertEqual(build.fingerprint(text), build.fingerprint(text))
+        self.assertNotEqual(build.fingerprint(text), build.fingerprint(text + "."))
 
     def test_only_file_links_go_to_the_repository(self):
         text = "![a](../results/x.png) y [b](../results/x.csv)"

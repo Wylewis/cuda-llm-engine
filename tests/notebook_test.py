@@ -12,7 +12,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent.parent
 NOTEBOOK = ROOT / "notebooks" / "colab.ipynb"
 # Lo que se crea al correrlo, que no esta en el repositorio.
-MADE = ("build/", "build-cuda/", "data/", "export/", "results/", "report/report.pdf")
+MADE = ("build/", "build-cuda/", "data/", "export/", "results/")
 # Una ruta con al menos una carpeta y extension, que no sea parte de otra ni de una variable.
 FILE = r"(?<![\w$/.])(?:\./)?((?:[\w-]+/)+[\w.-]+\.\w+|run_all_tests\.sh)"
 

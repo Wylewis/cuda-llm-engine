@@ -9,8 +9,10 @@ el código de referencia en PyTorch están en el
 
 ## Estado
 
-Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte. El motor
-da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Falta grabar la demo; su guion está en [`docs/demo.md`](docs/demo.md). Cada parte del proyecto entró por su propio pull request.
+Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte, que
+es [`report/report.pdf`](report/report.pdf). El motor da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo
+entrenado y con los grandes. Falta grabar la demo; su guion está en [`docs/demo.md`](docs/demo.md). Cada parte del proyecto entró por su
+propio pull request.
 
 ## Qué construye
 
@@ -550,15 +552,18 @@ tablas y las figuras del reporte son las de `results/rtx3060ti/`; las de otra m�
 
 ## Reporte
 
-El reporte se arma con un comando, que necesita `pip install typst` y pandoc 3.1.2 o más nuevo. Si el del sistema es más viejo,
+El reporte es [`report/report.pdf`](report/report.pdf), con los gráficos, las tablas y la bitácora completa como un capítulo.
+
+Se vuelve a armar con un comando, que necesita `pip install typst` y pandoc 3.1.2 o más nuevo. Si el del sistema es más viejo,
 alcanza con `pip install pypandoc-binary`:
 
 ```
 python3 report/build.py        deja el PDF en report/report.pdf
 ```
 
-Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
-la bitácora entra completa como un capítulo.
+Los capítulos están en [`report/`](report), y las tablas salen de los CSV de `results/` cada vez que se arma. El PDF lleva escrita una
+huella de sus fuentes, que son el texto, la plantilla y las figuras. `report_test` la compara con la de ahora, así que el PDF del
+repositorio no puede quedar atrás de lo que dice el código.
 
 ## Entorno de desarrollo
 
