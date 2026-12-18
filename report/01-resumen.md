@@ -44,5 +44,5 @@ más rápido:
   hilos aprende los merges en 1,1 s, y la ventaja de la GPU es de 2,2 veces.
 - **No todo conviene en la GPU.** Codificar un prompt o elegir un solo token es más rápido en la CPU.
 
-Todo se hizo en esta máquina y no en la T4 de Colab que propone el enunciado. El
-capítulo 9 lo explica.
+La máquina de referencia del proyecto es esta RTX 3060 Ti y no la T4 de Colab que propone el enunciado. El
+capítulo 9 dice qué cambia con eso.

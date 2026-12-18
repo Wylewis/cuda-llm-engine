@@ -1,12 +1,12 @@
 # Limitaciones y qué sigue
 
-## Lo que falta del enunciado
+## Diferencias con el enunciado
 
-| Qué | Por qué no está |
+| El enunciado | Lo que se hizo |
 |---|---|
-| Las mediciones en la T4 | Se decidió hacer todo en una sola máquina, con una RTX 3060 Ti. PyTorch y el motor se comparan ahí, en iguales condiciones |
-| Correr el cuaderno en Colab | El cuaderno está y repite todo desde cero. Se probó entero dentro del contenedor del proyecto, en esta máquina, y no en Colab |
-| Nsight Compute | No puede perfilar una tarjeta a través de WSL 2. Los conteos se hacen a mano, como permite el enunciado |
+| Propone desarrollar y medir en Colab, con una T4 | La máquina de referencia es una RTX 3060 Ti con un Ryzen 7 3700X. Todo se midió ahí, y PyTorch y el motor se comparan en iguales condiciones. Los números no son los de una T4, y la CPU tiene 16 hilos en lugar de los 2 de Colab |
+| Pide un cuaderno de Colab que repita todo | El cuaderno repite todo desde un clon limpio. Se ejecutó entero en la máquina de referencia, dentro del contenedor del proyecto, y no en Colab |
+| Sugiere Nsight Compute para los contadores | No puede perfilar una tarjeta a través de WSL 2. Los conteos se hacen a mano, como permite el enunciado |
 
 ## Límites de lo medido
 
