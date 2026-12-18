@@ -42,3 +42,24 @@ Con el prompt «Once upon a time», eligiendo siempre el token más probable:
 
 Las frases salen bien formadas. Los cuentos se repiten o pierden el hilo, como se espera de un modelo de este
 tamaño. Cuando cierra un cuento emite el fin de texto, y el servidor usa ese byte para terminar la respuesta.
+
+Eligiendo al azar cambia el cuento y no la calidad. Con temperatura 0,8 y top-p 0,9, que es lo que usa la demo, y el prompt «The little
+dog was sad because»:
+
+> The little dog was sad becaused. It wanted to make the dog feel better. So, the dog was happy to help the dog. The dog wagged its
+> tail and barked. The cat and the dog became good friends. They played and sang together all day long.
+
+Con temperatura 1 y top-k 40, a partir de «Tom and Lily went to the park. They saw a»:
+
+> Tom and Lily went to the park. They saw another boy named Tom and Lily. Tom said, "I like my hats!" They waved the dog's hat very
+> much. Spot was sad. He wanted Lily to find a new friend like Lily.
+
+Con temperatura 1,5 y sin recortar, las palabras dejan de serlo: «Ben and Sue en home unfil on a puke. Instead, they waited nicel to
+the umquie's friend». Top-k y top-p existen para eso.
+
+## Un prompt que termina en punto
+
+«Once upon a time, there was a little girl named Lily.» recibe una respuesta vacía. Con un espacio después del punto, el mismo prompt
+sigue el cuento. No es un error del motor. En el corpus, al punto casi siempre le sigue un espacio, y el tokenizador los junta en un solo
+token. El punto suelto aparece 27 017 veces, y en el 95,8 % le sigue el fin del texto: el modelo aprendió que un punto sin espacio cierra el
+cuento. Se encontró al graficar la espera de cada petición del servidor, donde una de cada siete terminaba enseguida (entrada 28).

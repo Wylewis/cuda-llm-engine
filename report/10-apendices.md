@@ -9,6 +9,7 @@ cmake -S . -B build-cuda -DUSE_CUDA=ON && cmake --build build-cuda  con nvcc
 python3 tools/prepare_corpus.py                                     descarga el corpus
 ./bench/figures.sh                                                  las figuras, desde los CSV
 python3 report/build.py                                             este reporte
+./build-cuda/serve --clients 4 --requests 3 models/tinystories      la demo del servidor
 ```
 
 El comando de cada medición está en el `README.md`, en la sección Benchmarks, y en su entrada del registro.
@@ -22,6 +23,8 @@ El comando de cada medición está en el `README.md`, en la sección Benchmarks,
 | Sistema | Windows 10, Docker sobre WSL 2 |
 | Compiladores | `nvcc` de CUDA 12.1 y g++ 10.5 |
 | Opciones | `-O3 -ffp-contract=off -falign-loops=64`, sin `-march=native` |
+| PyTorch | 2.5.1 con CUDA 12.1; `tokenizers` 0.23.3 |
+| Perfilador | Nsight Systems 2023.1.2 |
 
 ## Los datos crudos
 

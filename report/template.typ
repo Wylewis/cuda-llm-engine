@@ -33,7 +33,7 @@
   #v(2pt)
   #text(size: 11pt)[Proyecto final de Computación Concurrente, Paralela y Distribuida (LIA-221)]
   #v(1.2cm)
-  #text(size: 10pt, fill: luma(80))[Borrador del 17 de diciembre de 2026.]
+  #text(size: 10pt, fill: luma(80))[Versión del 18 de diciembre de 2026.]
   #v(6pt)
   #link("https://github.com/Wylewis/cuda-llm-engine")[github.com/Wylewis/cuda-llm-engine]
 ]

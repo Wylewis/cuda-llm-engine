@@ -9,18 +9,9 @@ el código de referencia en PyTorch están en el
 
 ## Estado
 
-En desarrollo. Por ahora el repositorio contiene el entorno de desarrollo, la estructura de
-compilación y pruebas, el arnés de benchmarks con el script que grafica sus resultados, el
-tokenizador en un hilo de CPU, con varios y en la GPU, el código de referencia del curso, los pasos que producen los
-tokens de entrenamiento, el modelo entrenado con sus salidas de referencia y el motor de CPU,
-que ya reproduce a PyTorch, escribe texto, tiene medidos sus tiempos, una forma rápida de las
-capas lineales que da los mismos bits y una versión que reparte el trabajo entre varios hilos.
-En la GPU está la primera versión de todos los kernels y el motor que genera texto con ellos,
-con prefill y decode, y da los mismos tokens que PyTorch; y una segunda versión optimizada de los
-kernels donde se iba el tiempo, entre 3 y 7 veces más rápida. Elige el próximo token con
-temperatura, top-k y top-p, y hace un paso de decode para muchas secuencias a la vez. Con eso, el
-servidor atiende a muchos clientes desde un solo hilo dueño de la GPU. Cada parte del proyecto entra
-por su propio pull request.
+Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte. El motor
+da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Faltan el cuaderno de Colab
+y la grabación de la demo. Cada parte del proyecto entró por su propio pull request.
 
 ## Qué construye
 
@@ -538,7 +529,7 @@ python3 report/build.py        deja el PDF en report/report.pdf
 ```
 
 Los capítulos están en [`report/`](report). Las tablas salen de los CSV de `results/` cada vez que se arma, y
-la bitácora entra completa como un capítulo. Es un borrador.
+la bitácora entra completa como un capítulo.
 
 ## Entorno de desarrollo
 
