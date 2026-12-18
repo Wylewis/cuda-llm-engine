@@ -405,6 +405,7 @@ Cada benchmark es un ejecutable terminado en `_bench` que responde una pregunta:
 ./build-cuda/scale_bench --runs 10 --warmup 1 --seq-runs 1 --csv results/<maquina>/scale.csv
 ./build/server_overhead_bench --csv results/<maquina>/server_overhead.csv
 ./build-cuda/server_bench --runs 10 --warmup 1 --csv results/<maquina>/server.csv
+./build-cuda/server_bench --latencies results/<maquina>/server_latency.csv
 ```
 
 Los del motor se corren desde la raíz del repositorio, porque leen el modelo de

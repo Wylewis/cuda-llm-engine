@@ -376,3 +376,8 @@ for csv in results/*/gpu_crossover.csv; do
   [ -e "$csv" ] || continue
   python3 bench/plot_crossover.py "$csv"
 done
+
+for csv in results/*/server_latency.csv; do
+  [ -e "$csv" ] || continue
+  python3 bench/plot_latency.py "$csv"
+done

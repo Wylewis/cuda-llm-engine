@@ -146,3 +146,11 @@ Que las peticiones entren y salgan entre pasos, en lugar de esperar a que termin
 {{tabla lote_continuo}}
 
 ![Cuánto espera cada respuesta con 64 clientes, según los lugares del lote](../results/rtx3060ti/server.png)
+
+Cómo se reparte la espera, petición por petición:
+
+![Qué parte de las peticiones ya recibió su respuesta, según cuántos clientes hay](../results/rtx3060ti/server_latency.png)
+
+El largo pedido explica casi todo: con 64 clientes, el 94 % de la diferencia entre una respuesta y otra es cuántos tokens generó. El primer token llega
+en escalones de 0,8 ms, uno por cada prefill que hay delante, y la peor espera es la del arranque, cuando entran todos a la vez. El 14 % de las
+peticiones no genera nada: su prompt termina en punto, y el modelo aprendió que un punto sin espacio detrás cierra el cuento.

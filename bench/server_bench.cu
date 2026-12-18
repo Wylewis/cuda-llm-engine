@@ -1,6 +1,7 @@
 // El servidor entero con muchos clientes: tokens por segundo y cuanto espera
 // cada respuesta, segun cuantos clientes hay y cuantos lugares tiene el lote.
-// Cada cliente manda una peticion, espera su respuesta y manda la siguiente.
+// Cada cliente manda una peticion, espera su respuesta y manda la siguiente. Con
+// --latencies guarda ademas lo que espero cada una, para ver como se reparte.
 
 #include <algorithm>
 #include <atomic>
@@ -8,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <future>
 #include <iterator>
 #include <map>
@@ -133,8 +135,17 @@ struct Row {
 
 int main(int argc, char** argv) {
   std::string model = "models/tinystories";
+  std::string latencies_path;
   const bench::Options options = bench::parse_options(
-      argc, argv, {{"--model", "CARPETA", "modelo que se mide (models/tinystories)", &model}});
+      argc,
+      argv,
+      {{"--model", "CARPETA", "modelo que se mide (models/tinystories)", &model},
+       {"--latencies", "ARCHIVO", "CSV con cada peticion de la ultima corrida", &latencies_path}});
+  std::ofstream latencies_file;
+  if (!latencies_path.empty()) {
+    latencies_file.open(latencies_path);
+    latencies_file << "variant,clients,slots,request,tokens,queue_ms,first_token_ms,total_ms\n";
+  }
   // Con --quick, un modelo minimo con pesos al azar que sabe leer los prompts.
   engine::Config small;
   small.vocab_size = bpe::BYTE_TOKENS;
@@ -176,6 +187,14 @@ int main(int argc, char** argv) {
       const Outcome outcome = run_load(server, load);
       if (run < 0) {
         continue;
+      }
+      if (latencies_file.is_open() && run == options.runs - 1) {
+        for (std::size_t i = 0; i < outcome.completions.size(); ++i) {
+          const server::Completion& completion = outcome.completions[i];
+          latencies_file << name << ',' << load.clients << ',' << load.slots << ',' << i << ','
+                         << completion.tokens << ',' << completion.queue_ms << ','
+                         << completion.first_token_ms << ',' << completion.total_ms << '\n';
+        }
       }
       per_token.push_back(1e6 * outcome.seconds / static_cast<double>(outcome.tokens));
       mean_batch += outcome.mean_batch / options.runs;
@@ -219,6 +238,12 @@ int main(int argc, char** argv) {
     }
     measure("cpu", false, {1, 1, 32});
     measure("cpu", false, {16, 16, 64});
+  }
+
+  latencies_file.close();
+  if (!latencies_path.empty() && !latencies_file) {
+    std::fprintf(stderr, "no se pudo escribir en %s\n", latencies_path.c_str());
+    return 1;
   }
 
   std::printf(
