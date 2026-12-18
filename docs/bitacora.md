@@ -5084,3 +5084,74 @@ Los que más cambian son los de siempre: aprender los merges en un hilo, 22 % (l
 
 - Correrlo una vez en Colab, con una T4.
 - La demo.
+
+## 31. La demo, grabada
+
+- **Fecha:** 2026-12-18
+- **Programas:** `tools/demo.sh` y `serve`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`docs/demo.mp4`](../docs/demo.mp4)
+
+### Pregunta
+
+¿Se ve en un minuto y medio, sin nadie al lado que lo explique, lo que el reporte dice del servidor: que el lote es lo que rinde y cuánto pone la tarjeta?
+
+### Qué esperaba
+
+Escrito en el guion antes de grabar, con los números de las dos corridas de prueba de la demo:
+
+- **Escena 1,** 16 clientes y 16 lugares en la GPU: unos 15 900 tokens por segundo.
+- **Escena 2,** los mismos clientes y un solo lugar: unos 1 420, once veces menos.
+- **Escena 3,** como la primera y en la CPU: unos 640, 25 veces menos.
+- **Las métricas en vivo** de la escena 1: entre 15 000 y 16 500 tokens por segundo.
+
+### Cómo se grabó
+
+- **La terminal es la del programa.** Una pseudo terminal corre `tools/demo.sh` dentro del contenedor, en la tarjeta, y guarda cada línea con el instante en que salió. El video
+  se arma con eso, sin acelerar ni cortar.
+- **Las pausas son las de quien presenta.** El programa espera un Enter antes de cada escena, y se manda después de 16 a 22 segundos.
+- **Los subtítulos resumen el guion,** y sus números se leen de la misma grabación.
+
+### Resultado
+
+| Escena | Dura | Tokens por segundo | Lote medio | Primer token, la mitad antes de |
+|---|---:|---:|---:|---:|
+| 1. 16 lugares, GPU | 4,66 s | 15 953 | 15,65 de 16 | 2,24 s |
+| 2. Un lugar, GPU | 6,81 s | 1 406 | 1,00 de 1 | 3,16 s |
+| 3. 16 lugares, CPU | 5,72 s | 654 | 12,14 de 16 | 90 ms |
+
+- **El video dura 1 minuto y 31 segundos.**
+- **Con un solo lugar salen 11,3 veces menos tokens,** con la misma tarjeta y el mismo modelo.
+- **Con la CPU, 24,4 veces menos.**
+- **Las métricas en vivo** de la escena 1 van de 15 250 a 16 629 tokens por segundo, con 14 a 16 peticiones activas.
+- **En la escena 3 el primer token llega enseguida:** son 32 peticiones, y 16 entran de entrada.
+
+### Lo que salió mal
+
+- **Las métricas en vivo contaban una petición de más.** La primera grabación decía «terminadas 625 de 641» y, tres líneas más abajo, «respuestas 640 de 640». La que sobraba
+  es la petición corta que `serve` manda antes de empezar, para que el modelo esté cargado. Nadie lo había visto porque las mediciones leen el resumen y no las líneas en
+  vivo. `MetricsPrinter` informa ahora lo que el servidor contó desde que se creó, y se grabó de nuevo.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Escena 1 | 15 900 tokens por segundo | 15 953 |
+| Escena 2 | 1 420 | 1 406 |
+| Escena 3 | 640 | 654 |
+| Un lugar contra 16 | 11 veces menos | 11,3 |
+| La CPU contra la GPU | 25 veces menos | 24,4 |
+| Las métricas en vivo | de 15 000 a 16 500 | de 15 250 a 16 629 |
+
+**Mirar la salida como la va a ver otro encuentra lo que las pruebas no miraban.** Los números eran los de siempre; lo que estaba mal era una cuenta en pantalla.
+
+### Siguiente
+
+- Nada más: es la última entrada.
+
+## Cierre
+
+Las entradas 1, 2, 3, 4, 11, 12 y 30 dejaron en «Siguiente» repetir algo en Colab, con una T4. No se hizo: la máquina de referencia del proyecto es la RTX 3060 Ti, y todas
+las mediciones son de ahí. El cuaderno de la entrada 30 se ejecutó entero en esa máquina.
+
+Lo demás que quedó sin hacer, con lo que se sabe de cada cosa, está en [«Limitaciones y qué sigue»](../report/09-limitaciones.md).

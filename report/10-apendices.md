@@ -16,6 +16,8 @@ python3 report/build.py                                             este reporte
 El comando de cada medición está en el `README.md`, en la sección Benchmarks, y en su entrada del registro. El cuaderno
 `notebooks/colab.ipynb` hace todos esos pasos desde un repositorio recién clonado.
 
+La demo está grabada en [`docs/demo.mp4`](../docs/demo.mp4): un minuto y medio, con las tres escenas de `tools/demo.sh` en la RTX 3060 Ti.
+
 ## El entorno
 
 | | |
