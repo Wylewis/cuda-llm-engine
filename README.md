@@ -11,8 +11,8 @@ el código de referencia en PyTorch están en el
 
 Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte, que
 es [`report/report.pdf`](report/report.pdf). El motor da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo
-entrenado y con los grandes. Falta grabar la demo; su guion está en [`docs/demo.md`](docs/demo.md). Cada parte del proyecto entró por su
-propio pull request.
+entrenado y con los grandes. La demo está grabada en [`docs/demo.mp4`](docs/demo.mp4), y su guion está en [`docs/demo.md`](docs/demo.md).
+Cada parte del proyecto entró por su propio pull request.
 
 ## Qué construye
 
@@ -258,8 +258,11 @@ falla, el error le llega solo a quien la mandó.
 ./build/serve --cpu models/tinystories
 ```
 
-La demo de tres minutos son tres escenas de ese programa, con una pausa entre una y otra: 16 clientes con la GPU, los mismos con un
-solo lugar en el lote, y con el motor de CPU. El guion está en [`docs/demo.md`](docs/demo.md).
+La demo son tres escenas de ese programa, con una pausa entre una y otra: 16 clientes con la GPU, los mismos con un solo lugar en el
+lote, y con el motor de CPU. Está grabada en [`docs/demo.mp4`](docs/demo.mp4), de un minuto y medio, y el guion para presentarla en vivo
+está en [`docs/demo.md`](docs/demo.md).
+
+[![La demo del servidor: la escena 1, con sus métricas en vivo](docs/demo.png)](docs/demo.mp4)
 
 ```
 demo.cmd              en Windows, dentro del contenedor
