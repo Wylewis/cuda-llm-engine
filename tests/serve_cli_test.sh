@@ -19,6 +19,19 @@ fail() {
 grep -q "^respuestas   8 de 8$" "$work/out.txt" || fail "no llegaron todas las respuestas"
 [ "$(grep -c "^\[cliente" "$work/out.txt")" = 8 ] || fail "alguna respuesta se escribio mal"
 grep -q "tokens/s" "$work/metrics.txt" || fail "no escribio las metricas"
+grep -q "^primer token la mitad antes de" "$work/out.txt" || fail "no resume la espera"
+# Ningun prompt de la demo deja al modelo sin nada que decir.
+if grep -q ", 0 tokens," "$work/out.txt"; then
+  fail "una respuesta salio vacia"
+fi
+
+# Con --show escribe solo algunas, y las cuenta todas.
+"$serve" --cpu --slots 3 --clients 4 --requests 2 --tokens 12 --show 2 --period 5 \
+  "$model" > "$work/few.txt" 2> /dev/null
+grep -q "^respuestas   8 de 8$" "$work/few.txt" || fail "con --show no llegaron todas"
+[ "$(grep -c "^\[cliente" "$work/few.txt")" = 2 ] || fail "--show 2 no escribio dos respuestas"
+"$serve" --cpu --slots 2 --clients 2 --requests 1 --tokens 4 --show 0 --period 5 \
+  "$model" 2> /dev/null | grep -q "^\[cliente" && fail "--show 0 escribio respuestas"
 
 # La misma continuacion que sin servidor.
 prompt="The sun was hot and the dog was"

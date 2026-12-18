@@ -10,8 +10,7 @@ el código de referencia en PyTorch están en el
 ## Estado
 
 Están completos el tokenizador, el motor en CPU y en GPU, la elección del próximo token, el servidor, las mediciones y el reporte. El motor
-da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Falta la demo, con su guion y
-su grabación. Cada parte del proyecto entró por su propio pull request.
+da los mismos tokens que PyTorch en todos los prompts de referencia, con el modelo entrenado y con los grandes. Falta grabar la demo; su guion está en [`docs/demo.md`](docs/demo.md). Cada parte del proyecto entró por su propio pull request.
 
 ## Qué construye
 
@@ -255,6 +254,14 @@ falla, el error le llega solo a quien la mandó.
 ```
 ./build-cuda/serve --clients 4 --requests 3 --slots 4 models/tinystories
 ./build/serve --cpu models/tinystories
+```
+
+La demo de tres minutos son tres escenas de ese programa, con una pausa entre una y otra: 16 clientes con la GPU, los mismos con un
+solo lugar en el lote, y con el motor de CPU. El guion está en [`docs/demo.md`](docs/demo.md).
+
+```
+demo.cmd              en Windows, dentro del contenedor
+./tools/demo.sh       en Linux, con build-cuda
 ```
 
 `server_test` usa un modelo de mentira cuya respuesta depende de todo lo que recibió, así que dos
