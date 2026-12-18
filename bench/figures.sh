@@ -371,3 +371,8 @@ for csv in results/*/roofline.csv; do
   [ -e "$csv" ] || continue
   python3 bench/plot_roofline.py "$csv"
 done
+
+for csv in results/*/gpu_crossover.csv; do
+  [ -e "$csv" ] || continue
+  python3 bench/plot_crossover.py "$csv"
+done

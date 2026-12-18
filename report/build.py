@@ -183,6 +183,49 @@ def table_linear():
     return table([*header, "Mejora", "GFLOP/s"], rows)
 
 
+def table_crossover():
+    """Desde cuantas filas le gana cada kernel a la mejor CPU, y por cuanto con 256."""
+    best = {}
+    for (variant, params), us in load("gpu_crossover").items():
+        pairs = dict(params)
+        series = variant if variant.startswith("gpu") else "cpu"
+        curve = best.setdefault((pairs["d_model"], pairs["kernel"], series), {})
+        rows_count = int(pairs["rows"])
+        curve[rows_count] = min(us, curve.get(rows_count, us))
+    names = (
+        ("linear_qkv", "Lineal de consultas, claves y valores"),
+        ("linear_proj", "Lineal de salida de la atención"),
+        ("linear_fc1", "Lineal que abre el MLP, con GELU"),
+        ("linear_fc2", "Lineal que cierra el MLP"),
+        ("linear_logits", "Lineal de los logits"),
+        ("attention", "Atención"),
+        ("layer_norm", "LayerNorm"),
+        ("causal_conv", "Convolución"),
+        ("embed", "Embeddings"),
+    )
+
+    def since(cpu, gpu):
+        """La menor cantidad desde la que gana en todas las que siguen."""
+        first = "nunca"
+        for count in sorted(gpu, reverse=True):
+            if gpu[count] >= cpu[count]:
+                break
+            first = whole(count)
+        return first
+
+    rows = []
+    for model, name in (("256", "Entrenado"), ("1024", "Grande")):
+        for kernel, title in names:
+            cpu = best[model, kernel, "cpu"]
+            row = [name, title]
+            for series in ("gpu_opt", "gpu_opt_e2e"):
+                gpu = best[model, kernel, series]
+                row += [since(cpu, gpu), number(cpu[256] / gpu[256], 2)]
+            rows.append([*row[:2], row[2], row[4], row[3], row[5]])
+    header = ["Modelo", "Operación", "Gana desde, sola", "Gana desde, con copias"]
+    return table([*header, "Veces con 256 filas, sola", "Con copias"], rows, left=2)
+
+
 def table_attention():
     data = load("gpu_attention_opt")
     rows = []
@@ -517,6 +560,7 @@ TABLES = {
     "prefill": table_prefill,
     "decode": table_decode,
     "lineal": table_linear,
+    "cruces": table_crossover,
     "atencion": table_attention,
     "lote": table_batch,
     "grande": table_large,

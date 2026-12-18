@@ -128,6 +128,7 @@ mark_gpu_sources(
   bench/scoreboard_bench.cu
   bench/timeline_bench.cu
   bench/roofline_bench.cu
+  bench/gpu_crossover_bench.cu
   bench/gpu_bpe_bench.cu)
 
 
@@ -239,6 +240,7 @@ foreach(name
     gpu_decode_bench
     gpu_batch_bench
     roofline_bench
+    gpu_crossover_bench
     scale_bench)
   add_engine_bench(${name} bench/${name}.cu)
   target_link_libraries(${name} PRIVATE engine_gpu)
