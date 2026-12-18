@@ -38,7 +38,7 @@ run[0-9]*/
 .DS_Store
 Thumbs.db
 
-# El reporte armado y sus pasos intermedios: salen de report/build.py
+# Los pasos intermedios del reporte: salen de report/build.py. El PDF si se
+# versiona, porque es un entregable.
 report/report.md
 report/report.typ
-report/report.pdf

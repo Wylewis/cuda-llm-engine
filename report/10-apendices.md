@@ -6,11 +6,11 @@
 cmake -S . -B build && cmake --build build                          emulación, sin GPU
 cmake -S . -B build-cuda -DUSE_CUDA=ON && cmake --build build-cuda  con nvcc
 ./run_all_tests.sh                                                  las pruebas
-./bench/run_all.sh <maquina>                                        todas las mediciones, en results/<maquina>/
+./bench/run_all.sh <maquina>                                        todas las mediciones
 python3 tools/prepare_corpus.py                                     descarga el corpus
 ./bench/figures.sh                                                  las figuras, desde los CSV
 python3 report/build.py                                             este reporte
-./tools/demo.sh                                                     la demo del servidor, en tres escenas
+./tools/demo.sh                                                     la demo, en tres escenas
 ```
 
 El comando de cada medición está en el `README.md`, en la sección Benchmarks, y en su entrada del registro. El cuaderno

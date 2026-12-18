@@ -1,4 +1,11 @@
-#set document(title: "TinyLLM: un motor de inferencia y un servidor en C++ y CUDA", author: "Diego Lewensztain")
+// La fecha fija hace que armarlo dos veces de el mismo archivo. La huella de las fuentes
+// la escribe build.py, y report_test la busca en el PDF versionado.
+#set document(
+  title: "TinyLLM: un motor de inferencia y un servidor en C++ y CUDA",
+  author: "Diego Lewensztain",
+  keywords: ("fuentes $fuentes$",),
+  date: datetime(year: 2026, month: 12, day: 18),
+)
 #set page(paper: "a4", margin: (x: 2cm, top: 2.2cm, bottom: 2cm), numbering: "1")
 #set text(lang: "es", size: 10pt)
 #set par(justify: true, leading: 0.62em)
