@@ -4941,3 +4941,74 @@ recibe una respuesta vacía.
 
 - Que el prompt de la demo no termine en punto.
 - Juntar los prefill de las que entran en la misma vuelta.
+
+## 29. Los escenarios en la CPU
+
+- **Fecha:** 2026-12-18
+- **Benchmark:** `scoreboard_bench --side cpu`
+- **Máquina:** `rtx3060ti`
+- **Datos:** [`scoreboard_cpu.csv`](../results/rtx3060ti/scoreboard_cpu.csv)
+
+### Pregunta
+
+La tabla principal del reporte pone lado a lado la CPU en un hilo, la CPU con hilos, la GPU y PyTorch en los mismos casos. De la CPU de este proyecto había mediciones parecidas, pero no esos casos exactos, y del
+servidor con esa carga, ninguna. ¿Cuánto tarda, y cómo queda contra PyTorch en la CPU?
+
+### Qué esperaba
+
+Escrito antes de medir, con las entradas 9, 10 y 22 a la vista:
+
+- **Un token más con el modelo entrenado:** entre 1,5 y 2,0 ms, igual con hilos que sin ellos, porque el motor no reparte un paso tan chico. PyTorch tarda 6,1: unas 3 veces más.
+- **Con el modelo grande:** entre 55 y 60 ms en un hilo y unos 48 con hilos. Empate con PyTorch, que tarda 57.
+- **El primer token del modelo grande:** entre 6 y 8 s en un hilo con 512 tokens y entre 25 y 35 con 2 048; con 16 hilos, 1,2 y 6,0 s. PyTorch gana por 2 a 3 veces.
+- **El servidor con 16 clientes:** entre 500 y 600 tokens por segundo, casi lo mismo con hilos. PyTorch en la CPU hace 1 615: gana por unas 3 veces, porque hace las 16 secuencias en un mismo paso y este servidor,
+  en la CPU, las hace de a una.
+
+### Cómo se midió
+
+`scoreboard_bench --side cpu` mide el motor de CPU en los casos de los escenarios S1, S2, S3 y S7, con la elección del token incluida, con un hilo y con 8 y 16. «Con hilos» es el más rápido de los dos. El servidor es
+el mismo, con el motor de CPU detrás, que hace las secuencias de un paso una tras otra. Medianas de 10 corridas, que con un hilo y 2 048 tokens son 47 s cada una. Los tiempos de la GPU y de PyTorch son los de la entrada 23.
+
+### Resultado
+
+|  | Tamaño | CPU, un hilo | CPU, con hilos | GPU | PyTorch en CPU | PyTorch en GPU |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Un token más, modelo entrenado | lote 1, contexto 32 | 1,36 ms | 1,32 ms | 695 µs | 5,92 ms | 6,19 ms |
+| Un token más, modelo entrenado | lote 1, contexto 256 | 1,69 ms | 1,69 ms | 745 µs | 6,12 ms | 6,02 ms |
+| Un token más, modelo grande | lote 1, contexto 2 048 | 60,2 ms | 47,2 ms | 4,64 ms | 57,2 ms | 11,0 ms |
+| Un token más, modelo grande | lote 16, contexto 2 048 | 991 ms | 768 ms | 28,0 ms | 207 ms | 35,8 ms |
+| Primer token, modelo grande | largo 512 | 8,03 s | 1,15 s | 95,0 ms | 573 ms | 25,0 ms |
+| Primer token, modelo grande | largo 2 048 | 47,0 s | 6,07 s | 480 ms | 2,20 s | 141 ms |
+| Servidor con 16 clientes | prompt 64, 64 nuevos | 485 tokens/s | 576 tokens/s | 13 039 tokens/s | 1 615 tokens/s | 2 504 tokens/s |
+
+- **Con una secuencia, la CPU de este proyecto le gana a PyTorch en la CPU** en el modelo entrenado, por 3,6 a 4,5 veces, y en el grande por 1,2.
+- **Con el modelo entero y muchas filas gana PyTorch:** el primer token del modelo grande, por 2,0 a 2,8 veces, y el paso de 16 secuencias, por 3,7. Ahí las multiplica todas juntas, y este motor las hace de a una.
+- **El servidor en la CPU entrega 576 tokens por segundo** y PyTorch en la CPU, 1 615: 2,8 veces más, por lo mismo.
+- **Los hilos casi no ayudan al servidor en la CPU.** Sirven en los prompts, que son una parte chica: de 485 a 576 tokens por segundo.
+- **La GPU contra la mejor CPU de este proyecto:** 23 veces en el servidor, 12 en el primer token y entre 1,9 y 27 al generar.
+
+### Lo que salió mal
+
+- **Hicieron falta tres tandas.** La primera se cortó: otro programa de la máquina empezó a usar la tarjeta y un núcleo, y se detuvo la medición para no molestarlo. En la segunda, los primeros casos salieron con hasta 34 % de
+  dispersión: el antivirus de Windows estaba trabajando. La tercera, con la máquina quieta, tiene menos de 5,3 % en todos, y coincide al 1 a 4 % con la mitad limpia de la segunda. Es la que se versiona.
+- **Ahora el script anota cada 5 segundos si alguien más usa la tarjeta,** y lo dice al terminar. Mirar solo antes de empezar no alcanzó.
+- **El primer intento contaba la reserva de memoria.** El KV cache del modelo grande son 201 MB, y pedirlos de nuevo en cada corrida sumaba más de un segundo. PyTorch lo reserva una vez, fuera de lo que se mide, y ahora
+  este caso hace lo mismo.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Un token más, modelo entrenado | de 1,5 a 2,0 ms, igual con hilos | 1,36 y 1,69 ms; con hilos, 1,32 y 1,69 |
+| Un token más, modelo grande | de 55 a 60 ms; unos 48 con hilos | 60,2 y 47,2 ms |
+| Primer token con 512 tokens | de 6 a 8 s; 1,2 con 16 hilos | 8,03 y 1,15 s |
+| Primer token con 2 048 | de 25 a 35 s; 6,0 con 16 hilos | **47,0** y 6,07 s |
+| El servidor | de 500 a 600 tokens/s; PyTorch, unas 3 veces más | 485 con un hilo y 576 con hilos; 2,8 veces |
+
+Con 2 048 tokens un hilo tarda más de lo que calculé: esperaba que la forma rápida de las capas lineales rindiera como con el modelo chico, y con matrices que no entran en la caché rinde menos.
+
+**En la CPU se repite lo de la GPU: este motor gana cuando hay poco trabajo por operación y PyTorch cuando hay mucho.** Y la tarjeta es lo que más cambia el resultado: 23 veces en el servidor.
+
+### Siguiente
+
+- Cerrar el reporte con esta tabla.

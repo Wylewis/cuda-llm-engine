@@ -48,7 +48,8 @@ class Backend {
 using BackendFactory = std::function<std::unique_ptr<Backend>(int slots)>;
 
 // El motor de CPU: hace cada peticion del paso por su cuenta, una tras otra.
-BackendFactory cpu_backend(const engine::Weights& weights);
+// Con mas de un hilo reparte cada operacion cuando conviene, que es en los prompts.
+BackendFactory cpu_backend(const engine::Weights& weights, int threads = 1);
 
 // El motor de GPU: hace todas las de un paso a la vez. Esta en gpu_backend.cpp.
 // Los pesos tienen que vivir hasta que el servidor arranque.
