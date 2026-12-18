@@ -19,6 +19,11 @@ fail() {
 grep -q "^respuestas   8 de 8$" "$work/out.txt" || fail "no llegaron todas las respuestas"
 [ "$(grep -c "^\[cliente" "$work/out.txt")" = 8 ] || fail "alguna respuesta se escribio mal"
 grep -q "tokens/s" "$work/metrics.txt" || fail "no escribio las metricas"
+# Las metricas cuentan lo mismo que el resumen: la peticion que carga el modelo no entra.
+if grep -q "terminadas  *[0-9]* de  *9 " "$work/metrics.txt"; then
+  fail "las metricas cuentan la peticion que carga el modelo"
+fi
+grep -q "terminadas  *[0-9]* de  *8 " "$work/metrics.txt" || fail "las metricas no cuentan las 8"
 grep -q "^primer token la mitad antes de" "$work/out.txt" || fail "no resume la espera"
 # Ningun prompt de la demo deja al modelo sin nada que decir.
 if grep -q ", 0 tokens," "$work/out.txt"; then
