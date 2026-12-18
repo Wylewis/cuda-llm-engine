@@ -417,6 +417,10 @@ void test_metrics_printer() {
   // Se detiene sin esperar la hora.
   EXPECT_TRUE(std::chrono::steady_clock::now() - start < std::chrono::minutes(1));
   EXPECT_TRUE(std::ftell(out) == 0);
+  // Lo que el servidor conto antes no se informa: estas 10 no tienen que aparecer.
+  for (int i = 0; i < 10; ++i) {
+    server.submit(request_of("p", 20)).wait();
+  }
   {
     const server::MetricsPrinter often(server.metrics(), std::chrono::milliseconds(1), out);
     for (int i = 0; i < 5; ++i) {
@@ -425,6 +429,31 @@ void test_metrics_printer() {
     }
   }
   EXPECT_TRUE(std::ftell(out) > 0);
+  std::rewind(out);
+  char line[256];
+  int lines = 0;
+  while (std::fgets(line, sizeof line, out) != nullptr) {
+    double seconds = 0.0;
+    long long active = 0;
+    long long completed = 0;
+    long long submitted = 0;
+    long long steps = 0;
+    long long tokens = 0;
+    EXPECT_TRUE(std::sscanf(line,
+                            "[%lf s] activas %lld | terminadas %lld de %lld | pasos %lld | "
+                            "tokens %lld |",
+                            &seconds,
+                            &active,
+                            &completed,
+                            &submitted,
+                            &steps,
+                            &tokens) == 6);
+    EXPECT_TRUE(completed >= 0 && completed <= submitted && submitted <= 5);
+    EXPECT_TRUE(tokens >= 0 && tokens <= 5 * 20);
+    EXPECT_TRUE(steps >= 0 && steps <= 5 * 20);
+    ++lines;
+  }
+  EXPECT_TRUE(lines > 0);
   std::fclose(out);
 }
 

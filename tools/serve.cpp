@@ -221,6 +221,8 @@ int serve(const Options& options) {
   server.submit(first).wait();
   const server::Metrics& metrics = server.metrics();
   const std::int64_t first_tokens = metrics.tokens;
+  const std::int64_t first_steps = metrics.steps;
+  const std::int64_t first_entries = metrics.step_entries;
 
   Results results;
   const auto start = std::chrono::steady_clock::now();
@@ -245,10 +247,12 @@ int serve(const Options& options) {
   std::printf(
       "\nrespuestas   %zu de %d\n", results.completions.size(), options.clients * options.requests);
   std::printf("tokens       %.0f en %.2f s, %.0f por segundo\n", tokens, seconds, tokens / seconds);
-  if (metrics.steps > 0) {
-    std::printf("lote medio   %.2f de %d lugares\n",
-                static_cast<double>(metrics.step_entries) / static_cast<double>(metrics.steps),
-                options.slots);
+  const std::int64_t steps = metrics.steps - first_steps;
+  if (steps > 0) {
+    std::printf(
+        "lote medio   %.2f de %d lugares\n",
+        static_cast<double>(metrics.step_entries - first_entries) / static_cast<double>(steps),
+        options.slots);
   }
   if (!results.completions.empty()) {
     std::vector<double> first;
