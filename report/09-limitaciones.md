@@ -6,7 +6,6 @@
 |---|---|
 | Las mediciones en la T4 y el cuaderno de Colab | Se decidió hacer todo en una sola máquina, con una RTX 3060 Ti. PyTorch y el motor se comparan ahí, en iguales condiciones |
 | Nsight Compute | No puede perfilar una tarjeta a través de WSL 2. Los conteos se hacen a mano, como permite el enunciado |
-| El roofline | Es lo que sigue |
 
 ## Límites de lo medido
 

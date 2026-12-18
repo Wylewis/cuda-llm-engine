@@ -1,12 +1,25 @@
 # Análisis
 
-Las siete preguntas del enunciado. El roofline está incompleto y queda señalado.
+Las siete preguntas del enunciado.
 
 ## 1. El roofline
 
-**Incompleto: falta la figura.** Lo que se sabe es que el kernel más rápido, la capa
-lineal grande con 2 048 filas, llega a 2 076 GFLOP/s con la tarjeta fría: el 13 % de lo nominal. Una lectura simple de memoria llega a
-412 GB/s, el 92 %.
+La tarjeta lee 422 GB/s y hace 17 608 GFLOP/s, medidos con un kernel que solo lee y otro que solo calcula. Por debajo de 42 operaciones por
+byte manda la memoria, y por encima, el cálculo. Los bytes son los que cada operación no puede evitar, y los tiempos, los de los kernels
+dentro de una pasada real:
+
+{{tabla roofline}}
+
+![Cada operación del motor en el roofline](../results/rtx3060ti/roofline.png)
+
+**Qué frena la memoria.** Todo el decode. Las capas lineales de una secuencia usan cada peso una sola vez: media operación por byte. Con el modelo
+grande llegan al 93 % del techo, y ya casi no hay qué optimizar en ese kernel.
+
+**Qué frena el cálculo.** Las capas lineales del prefill y la atención del prefill grande, que reutilizan cada dato cientos de veces. Llegan al 11 y
+al 4 %. Una parte es que los kernels leen de más: con cuadrados de 64 × 64 la capa lineal hace 16 operaciones por byte y no 256, y eso baja su
+techo a 6 750 GFLOP/s.
+
+**Qué no frena ninguno de los dos.** El LayerNorm y la convolución con pocas filas. Son tan chicos que terminan antes de ocupar la tarjeta.
 
 ## 2. Prefill contra decode
 
@@ -21,7 +34,8 @@ siguiente llega 7,5 después. En un prefill de 64 tokens calcula el 78 %. Las co
 
 Agrupar 64 secuencias baja el costo a 23 µs por token con poco contexto, porque las capas lineales vuelven a tener
 muchas filas con los mismos pesos. A la atención no la ayuda igual: cada secuencia lee sus propias claves y valores, y
-ahí no se comparte nada. Se ve al crecer el contexto de 32 a 255 tokens: el paso de una secuencia tarda 4 % más, y el
+ahí no se comparte nada. En el roofline, con 16 secuencias las lineales pasan de 0,5 a 7,8 operaciones por byte y la atención se queda en
+0,5. Igual le sirve de otra manera: ocupa mejor la tarjeta y pasa del 19 al 84 % de su techo. Se ve también al crecer el contexto de 32 a 255 tokens: el paso de una secuencia tarda 4 % más, y el
 de 128, 43 %.
 
 ## 3. Qué ahorró fusionar la atención
@@ -74,6 +88,10 @@ Con el modelo grande y 16 secuencias pasa lo contrario. El motor tiene la tarjet
 que la ocupa el 30. No le falta trabajo, lo hace mal: sus capas lineales tardan 18,3 ms por paso y las de PyTorch 2,2. El motor tiene un buen kernel para
 una fila y otro para 64 o más, y ninguno para 16. La tabla de escenarios no lo muestra porque mide ese caso con el contexto lleno, donde la
 atención con máscara de PyTorch tarda tanto que lo tapa.
+
+![La capa lineal de 1 024 a 4 096 según las filas, en el motor y en PyTorch](../results/rtx3060ti/roofline_linear.png)
+
+En el roofline se ve dónde se separan: con una fila los dos están contra el techo; con 16, PyTorch llega al 64 % y el motor al 14.
 
 ## 6. CPU contra GPU de punta a punta
 

@@ -15,6 +15,7 @@
 | El servidor rendía menos de lo calculado con 64 clientes | El lote medio era de 35 lugares de 64 | Pocas peticiones por cliente: se medía el lote vaciándose | Una lista común y cuatro veces más peticiones |
 | Un benchmark tardaba diez minutos en vez de segundos | Se miró qué hacía mientras corría | Dividía el tiempo antes de decidir cuántas repeticiones hacer | Dividir al final |
 | Nsight Systems terminaba bien pero no grababa ningún kernel | Cinco combinaciones de opciones sobre un programa mínimo; después, la biblioteca que usa por debajo, que sí los veía | En WSL2 no logra pasar las marcas de tiempo de la tarjeta al reloj de la CPU, y descarta los datos | El ajuste que documenta NVIDIA, que el script pone solo |
+| El techo de cálculo del roofline dio menos que lo nominal | Con la tarjeta por encima del reloj nominal no podía ser | El kernel de prueba gastaba instrucciones en contar las vueltas del lazo | 16 pasos por vuelta: 17 608 GFLOP/s en vez de 15 334 |
 | El servidor podía perder un lugar si fallaba un paso | Un error puesto a propósito que ninguna prueba vio | La prueba hacía fallar un solo paso y quedaba otro lugar | Fallan más pasos que lugares |
 | Algunos errores a propósito parecían detectados y no lo estaban | Una prueba siguió fallando con el código ya sano | `make` compara las fechas por segundos y no recompilaba | Esperar más de un segundo entre cambios |
 
