@@ -147,8 +147,12 @@ def draw_kernels(plt, rows, out):
 def linear_times(folder):
     """Por filas, lo que tarda la capa de 1024 a 4096 en el motor y en PyTorch."""
     ours, torch = {}, {}
-    for name, times in (("gpu_linear_cool", ours), ("torch_kernels", torch)):
-        for row in plot.read_rows(str(folder / f"{name}.csv")):
+    # gpu_linear_cool.csv es gpu_linear_bench repetido con la tarjeta fria; quien lo
+    # mide una sola vez tiene gpu_linear.csv.
+    cool = folder / "gpu_linear_cool.csv"
+    ours_file = cool if cool.exists() else folder / "gpu_linear.csv"
+    for path, times in ((ours_file, ours), (folder / "torch_kernels.csv", torch)):
+        for row in plot.read_rows(str(path)):
             params = dict(part.split("=") for part in row["params"].split() if "=" in part)
             known = row["variant"] in ("warp", "tiled", "registers", "torch_linear")
             if known and params.get("shape") == "big":

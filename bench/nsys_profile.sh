@@ -22,6 +22,16 @@ fi
 
 "$@" --csv "$capture.csv"
 # Con 5 corridas alcanza para una mediana, y la captura pesa menos.
-nsys profile --stats=true --trace=cuda,nvtx --sample=none --cpuctxsw=none \
-  --force-overwrite=true --output "$capture" \
-  "$@" --runs 5 --csv "${capture}_profiled.csv" > "$capture.log" 2>&1
+# En WSL2, con el ajuste de arriba, a veces nsys no logra ordenar los eventos: avisa
+# "Wrong event order", no escribe la captura y termina como si nada. Se repite.
+for attempt in 1 2 3; do
+  rm -f "$capture.nsys-rep" "$capture.sqlite" "${capture}_profiled.csv"
+  nsys profile --stats=true --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+    --force-overwrite=true --output "$capture" \
+    "$@" --runs 5 --csv "${capture}_profiled.csv" > "$capture.log" 2>&1 || true
+  [ -s "${capture}_profiled.csv" ] || break
+  [ -s "$capture.sqlite" ] && exit 0
+  echo "nsys no escribio $capture.sqlite, intento $attempt de 3" >&2
+done
+echo "no hay captura: el motivo esta en $capture.log" >&2
+exit 1

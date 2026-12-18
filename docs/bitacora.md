@@ -5012,3 +5012,75 @@ Con 2 048 tokens un hilo tarda más de lo que calculé: esperaba que la forma r�
 ### Siguiente
 
 - Cerrar el reporte con esta tabla.
+
+## 30. Repetir todo desde un cuaderno
+
+- **Fecha:** 2026-12-18
+- **Programas:** `notebooks/colab.ipynb`, `bench/run_all.sh` y `report/build.py --maquina`
+- **Máquina:** `rtx3060ti`
+- **Datos:** no se versionan: son una pasada de prueba de las mismas mediciones
+
+### Pregunta
+
+El enunciado pide un cuaderno de Colab que clone el repositorio, lo compile, corra las pruebas y vuelva a armar las tablas del reporte. ¿Se puede repetir todo desde cero, con un comando por paso, en otra máquina?
+
+### Qué esperaba
+
+Escrito antes de correrlo entero por primera vez, dentro del contenedor del proyecto y con 3 corridas por caso:
+
+- **Compilar dos veces y correr las pruebas:** unos 10 minutos.
+- **Todas las mediciones:** entre 40 y 60 minutos. Bajar de 20 corridas a 3 no lo acorta en proporción: en la GPU, la mayor parte de cada caso es el medio segundo que se hace trabajar a la tarjeta antes de medir.
+- **Las 19 tablas** salen con los datos nuevos, sin tocar las del reporte.
+- **Los números,** a menos del 10 % de los del reporte en la mayoría de los casos, que es lo que dan tan pocas corridas.
+- **Algo va a fallar la primera vez.** Nunca se corrió todo seguido: cada medición se hizo en su momento, con el código de ese momento.
+
+### Cómo se probó
+
+El cuaderno se ejecutó entero, sin tocarlo, con `jupyter nbconvert --execute` dentro del contenedor del proyecto. Lo único distinto fue de dónde clona, una copia local del repositorio, y la carpeta de resultados. Parte de un
+clon limpio: compila, prueba, descarga el corpus, arma los modelos, mide con `RUNS=3` y muestra las tablas.
+
+No se ejecutó en Colab ni en una T4.
+
+### Resultado
+
+| Paso | Tiempo |
+|---|---:|
+| Clonar, compilar dos veces, las 62 pruebas dos veces, datos y modelos | 7 min |
+| Las 34 mediciones | 91 min |
+| Tablas, figuras, demo y PDF | 1 min |
+| **Todo** | **1 h 39 min** |
+
+Las tres mediciones más largas: los modelos grandes, 23 minutos; el tokenizador con hilos, 10; y los escenarios en la CPU, 10. Las tres son casi todo CPU.
+
+- **Las 62 pruebas pasan** en las dos compilaciones, desde un clon limpio.
+- **Salen las 19 tablas** y 43 figuras con los datos nuevos, sin tocar las del reporte. La primera vez salieron 18 tablas: está en «Lo que salió mal».
+- **Los números se repiten.** De 4 093 casos que estaban en las dos mediciones, el cambio típico contra los del reporte es de 1,8 %; el 80 % queda a menos del 10 % y el 71 %, a menos del 5.
+
+Los que más cambian son los de siempre: aprender los merges en un hilo, 22 % (la diferencia sin explicar de la entrada 20), y los pasos de decode de pocos microsegundos.
+
+### Lo que salió mal
+
+- **`nsys` no escribió una de las cuatro capturas y nadie se quejó.** Avisó «Wrong event order has been detected», dejó el archivo sin convertir y terminó como si nada. Después `nsys_summary.py` abrió un archivo que no existía, que
+  SQLite crea vacío, y siguió sin datos. El resultado fue una tabla que no se podía armar, y el script de las figuras, que se cortó ahí y dejó sin dibujar las últimas ocho. Es el ajuste de WSL2 de la entrada 24, que convierte las marcas de tiempo
+  con menos precisión: una de cada tantas capturas queda desordenada. Ahora `nsys_profile.sh` comprueba que la captura exista y la repite hasta tres veces, y el resumen se niega a leer una captura sin rangos. Al repetir salió bien.
+- **La figura de los escenarios de otra máquina se dibujaba con los datos del reporte.** `plot_scoreboard.py` tenía la carpeta fija.
+- **El PDF no se armaba.** El `pandoc` que instala `apt` en Ubuntu 20.04 y 22.04 no sabe escribir Typst. `build.py` usa ahora también el de `pip install pypandoc-binary`.
+- **La prueba se interrumpió una vez.** Otro programa de la máquina empezó a usar la tarjeta a los 6 segundos de arrancar. Un script de resguardo detuvo la prueba, y volvió a empezar cuando la tarjeta quedó libre, una hora y veinte después. Por eso
+  `run_all.sh` no repite lo que ya midió.
+
+### Conclusión
+
+| Qué | Esperaba | Medí |
+|---|---|---|
+| Compilar y probar | unos 10 minutos | 7, con los datos y los modelos incluidos |
+| Todas las mediciones | de 40 a 60 minutos | **91**: las tres más largas son de CPU, y con 3 corridas siguen siendo largas |
+| Las 19 tablas | todas | 18 la primera vez, 19 al corregir |
+| Los números | a menos del 10 % en la mayoría | el 80 %; cambio típico, 1,8 % |
+| Algo va a fallar | sí | cuatro cosas, ninguna en el motor |
+
+**Lo que no se corre seguido no funciona seguido.** Cada pieza andaba por separado; las fallas estaban en las uniones, y en confiar en que una herramienta avisa cuando falla.
+
+### Siguiente
+
+- Correrlo una vez en Colab, con una T4.
+- La demo.

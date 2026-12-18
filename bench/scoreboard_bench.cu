@@ -296,7 +296,8 @@ class Scoreboard {
     return static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
   }
 
-  // Con cuantos hilos se mide la CPU: uno, y 8 y 16 si la maquina los tiene.
+  // Con cuantos hilos se mide la CPU: uno, y 8 y 16 si la maquina los tiene. Si
+  // tiene menos de 8, con todos los que tenga.
   std::vector<int> thread_counts() const {
     std::vector<int> counts = {1};
     for (const int count : {8, 16}) {
@@ -304,8 +305,8 @@ class Scoreboard {
         counts.push_back(count);
       }
     }
-    if (options_.quick && threads() > 1) {
-      counts.push_back(2);
+    if (counts.size() == 1 && threads() > 1) {
+      counts.push_back(options_.quick ? 2 : threads());
     }
     return counts;
   }

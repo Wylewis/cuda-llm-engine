@@ -280,6 +280,7 @@ find_program(PYTHON3_EXECUTABLE python3)
 if(PYTHON3_EXECUTABLE)
   foreach(name
       model_files_test
+      notebook_test
       nsys_summary_test
       plot_losses_test
       plot_test
@@ -288,7 +289,8 @@ if(PYTHON3_EXECUTABLE)
       show_reference_test
       split_tokens_test
       third_party_test
-      training_summary_test)
+      training_summary_test
+      weights_to_torch_test)
     add_test(NAME ${name} COMMAND ${PYTHON3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/${name}.py)
   endforeach()
 endif()
