@@ -64,7 +64,7 @@ en la atención completa, de 2,5 a 4,9. Su ventaja es el producto de matrices. E
 
 {{tabla pytorch_kernels}}
 
-Con muchas filas cuBLAS llega al 55 % de lo nominal y el motor al 13. Cada bloque del motor cubre 64 × 64 salidas y usa 64 veces
+Con muchas filas cuBLAS llega al 51 % de lo que la tarjeta puede calcular y el motor al 12. Cada bloque del motor cubre 64 × 64 salidas y usa 64 veces
 cada valor que lee. Al ritmo de cuBLAS eso pediría 560 GB/s, más de lo que da la memoria: hacen falta cuadrados más grandes.
 
 **Dónde gana el motor, y qué hace que PyTorch no.** En el decode, porque junta operaciones en un kernel y las lanza desde C++. Sumar
@@ -102,6 +102,10 @@ desde los 32 tokens.
 Con 2 048 tokens y el modelo de 154 millones de parámetros, la GPU da el primer token en 0,49 s y la CPU con 16 hilos en 6,0:
 12 veces. En el decode son entre 11 y 15 veces, contra 2,2 a 2,6 con el modelo chico: ahí cada kernel ya tiene trabajo.
 
+Contra un solo hilo, que es el punto de partida, ese primer token pasa de 47 s a 0,48: 98 veces. Y agrupar es lo que más separa a la
+tarjeta de la CPU. Con 16 secuencias el servidor entrega 13 039 tokens por segundo y con el motor de CPU detrás, 576: 23 veces. La tabla
+principal del capítulo 1 tiene los demás casos.
+
 ## 7. El tokenizador y el servidor
 
 **Conviene en la GPU** aprender los merges, 9 veces más rápido que con 16 hilos. **Conviene poco** codificar el corpus
@@ -109,9 +113,17 @@ entero, 1,4 veces. **No conviene** codificar un prompt: son 768 merges y cada un
 Esas 9 veces son contra el mismo algoritmo. `tokenizers`, que trabaja solo con las palabras distintas, queda a 2,2 de la GPU sin salir
 de la CPU.
 
+**Dónde pasa su tiempo una petición.** Sola, con un prompt de 64 tokens y 64 más, tarda 51 ms bajo el perfilador: 0,2 en pasar el texto a
+tokens, 2 en el prefill y 48 en los 63 pasos de decode. No espera en ninguna cola. Con 16 a la vez son 84 ms: los 16 prefill, de a uno,
+se llevan 23, y los pasos, 58.
+
 Con 16 clientes la mitad de las peticiones espera en la cola menos de 0,9 ms, recibe su primer token antes de 1,8 y
 termina antes de 55: casi todo es generar los demás tokens. Con más clientes que lugares cambia del todo. Con 64
 clientes y 16 lugares, el 78 % del tiempo es cola.
 
 Cuando los 64 tienen lugar, el 40 % del tiempo son prefill, que se hacen de a uno mientras los demás esperan. La cuenta
 cierra: cada uno tarda 0,83 ms y una respuesta media tiene 47,7 tokens, 17,4 µs de los 43,4 que cuesta cada token.
+
+La espera es pareja. Petición por petición, el 94 % de la diferencia entre una y otra es cuántos tokens generó, y la peor tarda 1,2 veces lo
+que la del 95 %. Una de cada siete de esa carga no genera nada, porque su prompt termina en punto (capítulo 3), y baja esas medianas: sin
+ellas, la mitad con 64 clientes es 151 ms y no 129.

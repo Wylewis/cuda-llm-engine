@@ -27,6 +27,17 @@ lento que corregir la tabla. La diferencia fue de 35 %: la tarjeta hace 20 sumas
 **Bloques chicos en la CPU: más lento con un hilo y más rápido con 16** (entrada 20). Un hilo no llega al límite de la memoria, y
 partir el texto solo agrega trabajo. Con 16 sí se acercan, y conviene no salir de la caché.
 
+**Que la tarjeta esté ocupada no quiere decir que rinda** (entradas 24 y 25). Con el modelo grande y 16 secuencias el motor la tiene al 98 % y
+tarda el doble que PyTorch, que la tiene al 30. La línea de tiempo dice cuándo trabaja; el roofline, si lo hace bien. Esa capa lineal llega al
+8 % de lo que permite la memoria, y con una sola secuencia, al 93.
+
+**La ventaja de 20 veces no era justa** (entrada 27). El escenario del curso le pasa el corpus a `tokenizers` en un solo texto, y así no puede usar
+sus hilos. Con los cuentos por separado aprende los merges en 1,1 s. Trabaja solo con las 13 127 palabras distintas, que son 91 KB de los 22 MB: elegir
+mejor qué calcular valió más que la tarjeta.
+
+**Graficar todas las peticiones mostró lo que los percentiles tapaban** (entrada 28). Una de cada siete volvía vacía, porque su prompt termina en
+punto y el modelo aprendió que un punto sin espacio cierra el cuento.
+
 ## Qué tan buenas fueron las estimaciones
 
 Los tiempos del motor completo cayeron casi siempre dentro del rango, porque se calculaban con kernels ya medidos. Se

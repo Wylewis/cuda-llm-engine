@@ -12,6 +12,7 @@
 - Es una sola tarjeta, bajo WSL 2, donde el controlador de Windows decide el reloj.
 - El modelo entrenado es chico. Su capa lineal más grande tiene 262 144 pesos, y ahí la tarjeta no llega a ocuparse.
 - El tiempo de espera de los clientes se midió dentro del mismo proceso, sin red.
+- Los tiempos de cada kernel dentro del motor son los de Nsight Systems, que en WSL 2 convierte las marcas de tiempo de la tarjeta con menos precisión.
 
 ## Lo que conviene hacer después
 
@@ -20,3 +21,5 @@
 3. **Juntar los prefill** de las peticiones que entran en la misma vuelta: son el 40 % del tiempo con 64 clientes.
 4. **No reescribir los tramos del texto** que un merge no cambia: reescribir es el 81 % del entrenamiento del tokenizador.
 5. **No dejar que la tarjeta baje el reloj** entre peticiones, o medir cuánto le cuesta a la primera que llega.
+6. **Aprender los merges sobre las palabras distintas,** como hace `tokenizers`: son 91 KB en lugar de 22 MB. Cambia el resultado, porque
+   ningún merge cruzaría un espacio.

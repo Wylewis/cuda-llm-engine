@@ -31,7 +31,7 @@ cuánto puede apartarse según cuántos redondeos tiene su cuenta.
 | Qué | Cómo se comprobó |
 |---|---|
 | Sampling | La CPU y la GPU eligen el mismo token en 4 206 de 4 206 filas |
-| Tokenizador | Con hilos y en la GPU, los mismos 768 merges y los mismos 6 502 281 tokens que en un hilo |
+| Tokenizador | Con hilos y en la GPU, los mismos 768 merges y los mismos 6 502 281 tokens que en un hilo. La biblioteca `tokenizers`, con esos merges, da los mismos tokens |
 | Lote | Tres secuencias de distinto largo, una que sale por la mitad y un cache reusado dan los logits de la CPU |
 | Servidor | 200 peticiones de 8 clientes reciben lo mismo que de a una; el orden en que entran y salen del lote es el esperado |
 | Carreras | ThreadSanitizer sobre el servidor, el tokenizador con hilos y los kernels en emulación: ninguna |

@@ -55,6 +55,8 @@ tenía.
 
 {{tabla atencion}}
 
+![Tiempo de la atención completa con d_model 1024: con la matriz de puntajes en memoria y sin ella](../results/rtx3060ti/gpu_attention_opt.png)
+
 ## Desde cuándo conviene cada operación
 
 Con los kernels optimizados, solos y contando subir sus datos y bajar el resultado. «Desde» es la menor cantidad de filas con que la GPU le gana
@@ -63,6 +65,8 @@ a la mejor CPU en esa y en todas las que siguen:
 {{tabla cruces}}
 
 ![Las curvas de cruce de cada operación con el modelo entrenado](../results/rtx3060ti/gpu_crossover.png)
+
+![Las curvas de cruce de cada operación con el modelo grande](../results/rtx3060ti/gpu_crossover_big.png)
 
 Una ida y vuelta cuesta 62 µs aunque no se mueva casi nada. El LayerNorm, la convolución y los embeddings hacen tan pocas cuentas por valor
 que copiarlo cuesta más que calcularlo en la CPU: con copias no convienen nunca. Las capas lineales del modelo grande convienen desde la primera
@@ -79,6 +83,11 @@ El tiempo hasta el primer token, agregando una optimización por vez:
 Y el de cada token siguiente:
 
 {{tabla decode}}
+
+![Tiempo de generar un token en la GPU, agregando una optimización por vez](../results/rtx3060ti/gpu_decode_opt.png)
+
+Sin el KV cache cada token nuevo vuelve a procesar toda la secuencia: con 255 tokens de contexto son 3,15 ms en lugar de 0,73. Con el
+cache, el paso casi no depende del contexto, y con una ventana de 64 no depende nada: 0,67 ms.
 
 Cada optimización ayuda donde manda. En el prefill de 256, la capa lineal saca 14,9 ms, el LayerNorm 2,9 y la atención
 1,5. En el decode, quitar 36 lanzamientos saca casi tanto como la atención y el LayerNorm juntos: de los 69 kernels que
@@ -101,6 +110,10 @@ PyTorch:
 
 ![Tiempo hasta el primer token del modelo de 154 millones de parámetros, según el largo del prompt](../results/rtx3060ti/scale_prefill.png)
 
+![Tiempo de generar un token con el modelo de 154 millones de parámetros, según el contexto](../results/rtx3060ti/scale_decode.png)
+
+Aquí la ventana sí se nota: con el contexto lleno, un paso baja de 4,56 a 2,46 ms con una ventana de 128.
+
 La primera versión pierde aquí hasta contra la CPU, porque sus hilos leen la matriz a saltos y las matrices ya no entran en la
 caché. El paso de decode deja de ser lanzar kernels: solo leer los 618 MB de pesos cuesta 1,5 ms. Por eso el lote rinde
 menos, 2,6 veces con 16 secuencias contra 14 con el modelo chico.
@@ -111,6 +124,8 @@ Con top-p = 0,9, desde los logits en la GPU hasta los tokens en la CPU:
 
 {{tabla sampling}}
 
+![Tiempo de elegir el próximo token con top-p = 0,9 en la CPU y en la GPU, según las filas](../results/rtx3060ti/gpu_sampling.png)
+
 En la CPU un montículo saca solo los tokens que se usan y es más rápido que ordenar los 1 024. En la GPU cada bloque
 ordena una fila en su memoria compartida. El kernel tarda casi lo mismo con 1 fila que con 64, y las copias cuestan más
 que él: con una fila gana la CPU; con 64, la GPU por 14,7 veces.
@@ -118,6 +133,10 @@ que él: con una fila gana la CPU; con 64, la GPU por 14,7 veces.
 ## El tokenizador
 
 {{tabla bpe}}
+
+![Tiempo de aprender 768 merges del corpus y de codificarlo entero, según los hilos](../results/rtx3060ti/bpe_threads.png)
+
+![Tiempo de codificar un texto según su tamaño, en la CPU y en la GPU](../results/rtx3060ti/gpu_bpe.png)
 
 Con hilos, cada uno conserva su pedazo del texto y lo acorta en su lugar, sin juntarlos entre merge y merge. Aprender
 deja de mejorar en 8 hilos: cada uno tiene su tabla de 4 MB y las 16 juntas no entran en la caché.
@@ -140,6 +159,8 @@ o con un mutex casi no cambia nada, porque los cuenta un solo hilo. La diferenci
 contador:
 
 {{tabla contadores}}
+
+![Tiempo de que cada hilo sume una vez en el contador de métricas, según cuántos hilos suman](../results/rtx3060ti/server_overhead.png)
 
 Que las peticiones entren y salgan entre pasos, en lugar de esperar a que termine el lote entero:
 
