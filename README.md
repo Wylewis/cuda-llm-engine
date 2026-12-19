@@ -557,7 +557,9 @@ tablas y las figuras del reporte son las de `results/rtx3060ti/`; las de otra m�
 
 ## Reporte
 
-El reporte es [`report/report.pdf`](report/report.pdf), con los gráficos, las tablas y la bitácora completa como un capítulo.
+El reporte es [`report/report.pdf`](report/report.pdf): no pasa de 25 páginas, con las tablas, los gráficos y un renglón por cada
+experimento. Las 31 entradas completas del registro, con sus figuras y lo que salió mal en cada una, están en
+[`docs/bitacora.md`](docs/bitacora.md).
 
 Se vuelve a armar con un comando, que necesita `pip install typst` y pandoc 3.1.2 o más nuevo. Si el del sistema es más viejo,
 alcanza con `pip install pypandoc-binary`:
@@ -568,7 +570,8 @@ python3 report/build.py        deja el PDF en report/report.pdf
 
 Los capítulos están en [`report/`](report), y las tablas salen de los CSV de `results/` cada vez que se arma. El PDF lleva escrita una
 huella de sus fuentes, que son el texto, la plantilla y las figuras. `report_test` la compara con la de ahora, así que el PDF del
-repositorio no puede quedar atrás de lo que dice el código.
+repositorio no puede quedar atrás de lo que dice el código. La misma prueba comprueba que no pase de 25 páginas y que el capítulo del
+registro tenga un renglón por cada entrada de la bitácora.
 
 ## Entorno de desarrollo
 

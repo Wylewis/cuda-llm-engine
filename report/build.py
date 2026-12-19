@@ -1,5 +1,5 @@
-"""Arma report/report.pdf: los capitulos de esta carpeta, las tablas que salen de
-los CSV de results/ y la bitacora completa.
+"""Arma report/report.pdf: los capitulos de esta carpeta y las tablas que salen de
+los CSV de results/.
 
     pip install typst
     python3 report/build.py
@@ -686,12 +686,28 @@ def expand(text):
     return re.sub(r"^\{\{tabla (\w+)\}\}$", lambda m: TABLES[m[1]](), text, flags=re.M)
 
 
-def log_chapter():
-    """La bitacora, sin su titulo: sus entradas quedan como secciones."""
-    text = (ROOT / "docs" / "bitacora.md").read_text(encoding="utf-8")
-    # Los SHA-256 enteros no entran en una columna; completos estan en el original.
-    text = re.sub(r"\b([0-9a-f]{12})[0-9a-f]{52}\b", r"\1…", text)
-    return "# Registro completo de experimentos\n" + text.split("\n", 1)[1]
+FIGURE = r"!\[([^\]]*)\]\((\.\./[^)]+)\)"
+
+
+def pair_figures(text):
+    """Las figuras que estan una debajo de la otra van de a dos por renglon.
+
+    Una figura sola ocupa un tercio de pagina. pandoc no sabe ponerlas lado a lado, asi
+    que ese tramo se le pasa ya escrito en Typst.
+    """
+
+    def string(value):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def grid(match):
+        cells = [
+            f"  figure(image({string(path)}, alt: {string(caption)}, width: 100%), caption: {string(caption)}),"
+            for caption, path in re.findall(FIGURE, match[0])
+        ]
+        lines = ["#grid(columns: (1fr, 1fr), column-gutter: 14pt, row-gutter: 8pt,", *cells, ")"]
+        return "```{=typst}\n" + "\n".join(lines) + "\n```\n"
+
+    return re.sub(rf"^{FIGURE}\n(?:\n{FIGURE}\n)+", grid, text, flags=re.M)
 
 
 def pandoc():
@@ -716,12 +732,9 @@ def link_to_repository(text):
 
 
 def source():
-    """El reporte entero en Markdown: los capitulos con sus tablas, y la bitacora."""
-    parts = []
-    for chapter in sorted(REPORT.glob("[0-9][0-9]-*.md")):
-        parts.append(expand(chapter.read_text(encoding="utf-8")))
-        if chapter.name.startswith("09-"):
-            parts.append(log_chapter())
+    """El reporte entero en Markdown: los capitulos, con sus tablas."""
+    chapters = sorted(REPORT.glob("[0-9][0-9]-*.md"))
+    parts = [expand(chapter.read_text(encoding="utf-8")) for chapter in chapters]
     return link_to_repository("\n\n".join(parts))
 
 
@@ -733,7 +746,7 @@ def fingerprint(text):
     """
     digest = hashlib.sha256(text.encode("utf-8"))
     digest.update((REPORT / "template.typ").read_text(encoding="utf-8").encode("utf-8"))
-    for figure in sorted(set(re.findall(r"!\[[^\]]*\]\((\.\./[^)]+)\)", text))):
+    for figure in sorted({path for _, path in re.findall(FIGURE, text)}):
         digest.update((REPORT / figure).read_bytes())
     return digest.hexdigest()[:16]
 
@@ -755,7 +768,7 @@ def main():
 
     markdown = REPORT / "report.md"
     typst_file = REPORT / "report.typ"
-    markdown.write_text(text, encoding="utf-8")
+    markdown.write_text(pair_figures(text), encoding="utf-8")
     subprocess.run(
         [pandoc(), str(markdown), "--from", "markdown-citations-tex_math_dollars"]
         + ["--to", "typst", "--standalone", "--template", str(REPORT / "template.typ")]

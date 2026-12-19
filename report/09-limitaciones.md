@@ -7,6 +7,7 @@
 | Propone desarrollar y medir en Colab, con una T4 | La máquina de referencia es una RTX 3060 Ti con un Ryzen 7 3700X. Todo se midió ahí, y PyTorch y el motor se comparan en iguales condiciones. Los números no son los de una T4, y la CPU tiene 16 hilos en lugar de los 2 de Colab |
 | Pide un cuaderno de Colab que repita todo | El cuaderno repite todo desde un clon limpio. Se ejecutó entero en la máquina de referencia, dentro del contenedor del proyecto, y no en Colab |
 | Sugiere Nsight Compute para los contadores | No puede perfilar una tarjeta a través de WSL 2. Los conteos se hacen a mano, como permite el enunciado |
+| Pide el registro de experimentos completo dentro del PDF, y cada medición con su gráfico | El PDF tiene un máximo de 25 páginas. Lleva un renglón por experimento (capítulo 10) y las 23 figuras que nombra la sección 6.8. Las 31 entradas completas están en `docs/bitacora.md`, y las 58 figuras, en `results/rtx3060ti/` |
 
 ## Límites de lo medido
 
