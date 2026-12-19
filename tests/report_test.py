@@ -1,6 +1,6 @@
 """El reporte sin armar el PDF: que cada capitulo cite tablas, figuras y archivos
 que existen, que las tablas se puedan calcular con los CSV versionados, y que el
-PDF versionado sea el de estas fuentes."""
+PDF versionado sea el de estas fuentes y no pase de 25 paginas."""
 
 import importlib.util
 import re
@@ -29,7 +29,7 @@ class ReportTest(unittest.TestCase):
                 self.assertEqual(len({line.count("|") for line in lines}), 1)
 
     def test_chapters_have_no_marks_left(self):
-        self.assertEqual(len(CHAPTERS), 10)
+        self.assertEqual(len(CHAPTERS), 11)
         used = set()
         for chapter in CHAPTERS:
             text = chapter.read_text(encoding="utf-8")
@@ -64,6 +64,36 @@ class ReportTest(unittest.TestCase):
         pdf = (ROOT / "report" / "report.pdf").read_bytes()
         mark = f"fuentes {build.fingerprint(build.source())}".encode()
         self.assertIn(mark, pdf, "hay que volver a armarlo: python3 report/build.py")
+
+    def test_versioned_pdf_fits_in_25_pages(self):
+        pdf = (ROOT / "report" / "report.pdf").read_bytes()
+        pages = re.search(rb"/Type\s*/Pages\s*/Count (\d+)", pdf)
+        self.assertIsNotNone(pages)
+        self.assertLessEqual(int(pages[1]), 25)
+
+    def test_log_summary_has_a_row_for_every_entry(self):
+        # El PDF lleva un renglon por experimento; la entrada completa esta en la bitacora.
+        log = (ROOT / "docs" / "bitacora.md").read_text(encoding="utf-8")
+        summary = (ROOT / "report" / "10-registro.md").read_text(encoding="utf-8")
+        entries = re.findall(r"^## (\d+)\. ", log, flags=re.M)
+        rows = re.findall(r"^\| \*\*(\d+)\*\* · ", summary, flags=re.M)
+        self.assertGreater(len(entries), 30)
+        self.assertEqual(rows, entries)
+        for line in summary.splitlines():
+            if line.startswith("| **"):
+                with self.subTest(renglon=line[:12]):
+                    self.assertEqual(line.count("|"), 6)
+                    self.assertTrue(all(cell.strip() for cell in line.split("|")[1:-1]))
+
+    def test_figures_one_after_another_go_side_by_side(self):
+        text = "Antes.\n\n![a](../x/a.png)\n\n![b \"b\"](../x/b.png)\n\nTexto.\n\n![c](../x/c.png)\n\nFin.\n"
+        paired = build.pair_figures(text)
+        self.assertEqual(paired.count("#grid("), 1)
+        self.assertIn('image("../x/a.png", alt: "a", width: 100%)', paired)
+        self.assertIn('caption: "b \\"b\\""', paired)
+        # Una figura sola queda como estaba.
+        self.assertIn("\n![c](../x/c.png)\n", paired)
+        self.assertNotIn("![a]", paired)
 
     def test_fingerprint_follows_the_text(self):
         text = build.source()
